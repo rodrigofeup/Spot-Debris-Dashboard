@@ -1,0 +1,33 @@
+.dashboard-history-layout {
+  width: min(1200px, 100%);
+  margin: 0 auto;
+}
+
+.history-table-wrapper {
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  overflow: auto;
+  background: var(--panel);
+}
+
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 720px;
+}
+
+.history-table th,
+.history-table td {
+  padding: 12px;
+  border-bottom: 1px solid #30363d;
+  text-align: left;
+}
+
+.history-table thead th {
+  color: #c9d1d9;
+  background: #1b212a;
+}
+
+.history-table tbody td {
+  color: #8b949e;
+}

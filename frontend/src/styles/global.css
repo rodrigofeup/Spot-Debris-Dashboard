@@ -1,0 +1,134 @@
+:root {
+  --surface: #fef7ff;
+  --outline-variant: #cac4d0;
+  --canvas: #0d1117;
+  --panel: #161b22;
+  --panel-strong: #1b212a;
+  --border: #30363d;
+  --text-primary: #f5f5f5;
+  --text-secondary: #c9d1d9;
+  --accent: #3284f9;
+  --accent-strong: #0065ba;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Roboto', 'Inter', sans-serif;
+  background: linear-gradient(135deg, #f3edf7 0%, #fef7ff 45%, #ece6f0 100%);
+  color: var(--text-primary);
+}
+
+.browser-shell {
+  margin: 24px;
+  border: 8px solid var(--outline-variant);
+  border-radius: 18px;
+  background: var(--surface);
+  min-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+
+.browser-topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  background: var(--surface);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.15), inset 0 -1px 0 rgba(0, 0, 0, 0.05);
+}
+
+.browser-icons {
+  display: flex;
+  gap: 12px;
+  color: #79747e;
+  min-width: 96px;
+}
+
+.address-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #f3edf7;
+  border-radius: 46px;
+  padding: 6px 16px;
+  flex: 1;
+  color: #49454f;
+}
+
+.address-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #689f3a;
+  display: grid;
+  place-items: center;
+  color: white;
+  font-size: 14px;
+}
+
+.page-surface {
+  background: var(--canvas);
+  border-radius: 10px;
+  margin: 8px;
+  min-height: calc(100vh - 152px);
+  padding: 32px;
+}
+
+.dashboard-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.dashboard-header-row h1 {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.history-button,
+.back-button {
+  border: 1px solid #8b949e;
+  border-radius: 8px;
+  padding: 10px 14px;
+  text-decoration: none;
+  color: #8b949e;
+  background: #21262d;
+  font-size: 14px;
+}
+
+.history-button:hover,
+.back-button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (max-width: 920px) {
+  .browser-shell {
+    margin: 8px;
+  }
+
+  .page-surface {
+    padding: 16px;
+  }
+
+  .browser-icons {
+    min-width: 70px;
+  }
+}

@@ -1,0 +1,48 @@
+.dashboard-main-layout {
+  width: min(1200px, 100%);
+  margin: 0 auto;
+}
+
+.dashboard-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: 2fr 1fr;
+}
+
+.panel {
+  background: var(--panel);
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  padding: 18px;
+}
+
+.panel h2 {
+  margin: 0 0 8px;
+  color: #c9d1d9;
+}
+
+.panel p {
+  margin: 0;
+  color: #8b949e;
+  line-height: 1.45;
+}
+
+.panel-large {
+  min-height: 360px;
+  grid-row: span 2;
+}
+
+.panel-small {
+  min-height: 172px;
+}
+
+@media (max-width: 920px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .panel-large {
+    grid-row: auto;
+    min-height: 220px;
+  }
+}
