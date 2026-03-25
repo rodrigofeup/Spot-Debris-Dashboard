@@ -28,6 +28,12 @@ body {
   color: var(--text-primary);
 }
 
+.app-page {
+  min-height: 100vh;
+  background: var(--canvas);
+  padding: 32px;
+}
+
 .browser-shell {
   margin: 24px;
   border: 8px solid var(--outline-variant);
@@ -120,6 +126,10 @@ body {
 }
 
 @media (max-width: 920px) {
+  .app-page {
+    padding: 16px;
+  }
+
   .browser-shell {
     margin: 8px;
   }

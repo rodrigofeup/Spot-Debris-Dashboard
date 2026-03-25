@@ -1,6 +1,5 @@
 import { Link } from 'react-router-dom';
 
-import BrowserShell from '../components/BrowserShell';
 import '../styles/dashboard-history.css';
 
 const MOCK_HISTORY = [
@@ -20,21 +19,25 @@ const MOCK_HISTORY = [
 
 function DashboardHistoryPage() {
   return (
-    <BrowserShell currentPath="/dashboard/history">
+    <main className="app-page">
       <div className="dashboard-history-layout">
         <div className="dashboard-header-row">
-          <h1>Upload History</h1>
-          <Link className="back-button" to="/dashboard/main">BACK TO MAIN</Link>
+          <h1>Detection History</h1>
+          <Link className="back-button" to="/dashboard/main">Back to Dashboard</Link>
         </div>
 
         <section className="history-table-wrapper">
           <table className="history-table">
             <thead>
               <tr>
-                <th>Run ID</th>
-                <th>Filename</th>
-                <th>Uploaded At</th>
+                <th>ID</th>
+                <th>Preview</th>
+                <th>Timestamp (UTC)</th>
+                <th>Classification</th>
+                <th>Accuracy</th>
+                <th>Right Ascension / Declination</th>
                 <th>Status</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -50,7 +53,7 @@ function DashboardHistoryPage() {
           </table>
         </section>
       </div>
-    </BrowserShell>
+    </main>
   );
 }
 

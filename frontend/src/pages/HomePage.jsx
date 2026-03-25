@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import BrowserShell from '../components/BrowserShell';
 import FitsUploadCard from '../components/FitsUploadCard';
 import { uploadFitsFile } from '../services/api';
 import '../styles/home.css';
@@ -41,7 +40,7 @@ function HomePage() {
   };
 
   return (
-    <BrowserShell currentPath="/">
+    <main className="app-page">
       <div className="home-layout">
         <FitsUploadCard
           onFileSelected={handleFileSelection}
@@ -50,7 +49,7 @@ function HomePage() {
           selectedFileName={selectedFileName}
         />
       </div>
-    </BrowserShell>
+    </main>
   );
 }
 
