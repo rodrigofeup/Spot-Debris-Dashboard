@@ -1,22 +1,21 @@
 # SpotDebris Dashboard
 
-Prototype monorepo for an interactive dashboard focused on `.fits` ingestion and
-navigation for the SpotDebris thesis project.
+The SpotDebris! dashboard for the analysis of .fits telescope images and respective space debris validation by domain experts.
 
 ## Architecture
 
 - `backend/`: FastAPI service with upload endpoint validation for `.fits` files
 - `frontend/`: React + Vite client with three routes:
-	- Home (`/`)
-	- Dashboard Main (`/dashboard/main`)
-	- Dashboard History (`/dashboard/history`)
+	- Home (`/`) - This is where the operator uploads the image files and initiates the pipelines and catalog processing.
+	- Dashboard Main (`/dashboard/main`) - This is the main view (Currently only one). Processed images will be displayed here, as will the main interactive features for streak validation and potential debris confirmation.
+	- Dashboard History (`/dashboard/history`) - This is where the operator can track the history logs of detections and export a report.
 - `docker-compose.yml`: orchestrates frontend + backend
 
 ## Current Scope
 
 - Upload flow validates `.fits` in frontend and backend.
 - Successful upload redirects from Home to Dashboard Main.
-- ASTRiDE and Gaia DR3 pipelines are intentionally mocked for this phase.
+- ASTRiDE and Gaia DR3 pipelines are intentionally mocked for this phase (Not yet implemented).
 
 ## Run With Docker (Windows Docker Desktop)
 
