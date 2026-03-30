@@ -20,4 +20,19 @@ export async function uploadFitsFile(file) {
   return response.data;
 }
 
+export async function getPipelineRuns() {
+  const response = await apiClient.get('/api/v1/runs');
+  return response.data;
+}
+
+export async function getPipelineRun(runId) {
+  const response = await apiClient.get(`/api/v1/runs/${runId}`);
+  return response.data;
+}
+
+export async function getPipelineResult(runId) {
+  const response = await apiClient.get(`/api/v1/runs/${runId}/result`);
+  return response.data;
+}
+
 export default apiClient;

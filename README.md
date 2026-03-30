@@ -15,7 +15,10 @@ The SpotDebris! dashboard for the analysis of .fits telescope images and respect
 
 - Upload flow validates `.fits` in frontend and backend.
 - Successful upload redirects from Home to Dashboard Main.
-- ASTRiDE and Gaia DR3 pipelines are intentionally mocked for this phase (Not yet implemented).
+- Backend now creates a `run_id` and executes a prototype pipeline in background:
+	- FITS parsing and WCS extraction (Astropy)
+	- Gaia DR3 cone-search attempt (Astroquery)
+	- ASTRiDE integration point with safe fallback when package is unavailable
 
 ## Run With Docker (Windows Docker Desktop)
 
@@ -35,6 +38,16 @@ Services:
 - `POST /api/v1/uploads/fits`
 	- multipart key: `file`
 	- accepts only filenames ending in `.fits`
+	- creates `run_id` and queues background processing
+
+- `GET /api/v1/runs`
+	- list all runs for history dashboard
+
+- `GET /api/v1/runs/{run_id}`
+	- get run status and metadata
+
+- `GET /api/v1/runs/{run_id}/result`
+	- get pipeline output payload for one run
 
 ## Local Development Without Docker
 

@@ -1,23 +1,25 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import { getPipelineRuns } from '../services/api';
 import '../styles/dashboard-history.css';
 
-const MOCK_HISTORY = [
-  {
-    id: 'run-001',
-    filename: 'frame_sequence_001.fits',
-    uploadedAt: '2026-03-23 18:00',
-    status: 'Prototype stored',
-  },
-  {
-    id: 'run-002',
-    filename: 'frame_sequence_002.fits',
-    uploadedAt: '2026-03-23 18:14',
-    status: 'Prototype stored',
-  },
-];
-
 function DashboardHistoryPage() {
+  const [runs, setRuns] = useState([]);
+
+  useEffect(() => {
+    const fetchRuns = async () => {
+      try {
+        const data = await getPipelineRuns();
+        setRuns(data.runs || []);
+      } catch {
+        setRuns([]);
+      }
+    };
+
+    fetchRuns();
+  }, []);
+
   return (
     <main className="app-page">
       <div className="dashboard-history-layout">
@@ -41,12 +43,16 @@ function DashboardHistoryPage() {
               </tr>
             </thead>
             <tbody>
-              {MOCK_HISTORY.map((item) => (
-                <tr key={item.id}>
-                  <td>{item.id}</td>
+              {runs.map((item) => (
+                <tr key={item.run_id}>
+                  <td>{item.run_id}</td>
                   <td>{item.filename}</td>
-                  <td>{item.uploadedAt}</td>
+                  <td>{item.created_at}</td>
+                  <td>-</td>
+                  <td>-</td>
+                  <td>-</td>
                   <td>{item.status}</td>
+                  <td>{item.error ? 'failed' : 'ready'}</td>
                 </tr>
               ))}
             </tbody>

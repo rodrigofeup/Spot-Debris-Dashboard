@@ -27,6 +27,27 @@
   line-height: 1.45;
 }
 
+.run-processing {
+  margin-top: 8px;
+  color: #7ee787;
+  font-weight: 500;
+  animation: runPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes runPulse {
+  0% {
+    opacity: 0.4;
+  }
+
+  50% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0.4;
+  }
+}
+
 .panel-large {
   min-height: 360px;
   grid-row: span 2;

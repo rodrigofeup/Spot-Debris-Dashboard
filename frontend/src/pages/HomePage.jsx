@@ -28,6 +28,9 @@ function HomePage() {
       setSelectedFileName(file.name);
       setIsLoading(true);
       const result = await uploadFitsFile(file);
+      if (result.run_id) {
+        localStorage.setItem('spotdebris_latest_run_id', result.run_id);
+      }
       navigate(result.redirect_to || '/dashboard/main');
     } catch (error) {
       setErrorMessage(
