@@ -25,13 +25,28 @@ The SpotDebris! dashboard for the analysis of .fits telescope images and respect
 From the repository root:
 
 ```bash
+copy .env.example .env
 docker compose up --build
+```
+
+Host ports can be changed within the `.env` file if they are blocked in user computer:
+
+```env
+BACKEND_PORT=8000
+FRONTEND_PORT=5600
+```
+
+Example alternative for restricted environments:
+
+```env
+BACKEND_PORT=18000
+FRONTEND_PORT=15600
 ```
 
 Services:
 
-- Frontend: http://localhost:5173
-- Backend API docs: http://localhost:8000/docs
+- Frontend: http://localhost:${FRONTEND_PORT}
+- Backend API docs: http://localhost:${BACKEND_PORT}/docs
 
 ## API Endpoint (prototype)
 
