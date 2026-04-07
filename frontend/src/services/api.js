@@ -35,4 +35,8 @@ export async function getPipelineResult(runId) {
   return response.data;
 }
 
+export function getPipelinePreviewUrl(runId) {
+  return `${API_BASE_URL}/api/v1/runs/${runId}/preview`;
+}
+
 export default apiClient;

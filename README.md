@@ -34,7 +34,15 @@ Host ports can be changed within the `.env` file if they are blocked in user com
 ```env
 BACKEND_PORT=8000
 FRONTEND_PORT=5600
+SPOTDEBRIS_GAIA_ROW_LIMIT=5000
+SPOTDEBRIS_GAIA_GMAG_LIMIT=18.5
 ```
+
+Gaia query behavior in this prototype:
+
+- cone radius is derived from FITS FOV diagonal
+- row limit is explicit and reproducible (`SPOTDEBRIS_GAIA_ROW_LIMIT`)
+- star count is filtered by Gaia G magnitude (`SPOTDEBRIS_GAIA_GMAG_LIMIT`)
 
 Example alternative for restricted environments:
 

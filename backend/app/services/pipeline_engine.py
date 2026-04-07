@@ -1,3 +1,5 @@
+import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,37 @@ class PipelineEngine:
 
     def __init__(self, run_store: RunStore) -> None:
         self._run_store = run_store
+        self._gaia_row_limit = self._read_int_env("SPOTDEBRIS_GAIA_ROW_LIMIT", 5000)
+        self._gaia_mag_limit = self._read_float_env(
+            "SPOTDEBRIS_GAIA_GMAG_LIMIT",
+            18.5,
+        )
+
+    @staticmethod
+    def _read_int_env(name: str, default: int) -> int:
+        raw_value = os.getenv(name)
+        if raw_value is None:
+            return default
+
+        try:
+            parsed_value = int(raw_value)
+        except ValueError:
+            return default
+
+        return parsed_value if parsed_value > 0 else default
+
+    @staticmethod
+    def _read_float_env(name: str, default: float) -> float:
+        raw_value = os.getenv(name)
+        if raw_value is None:
+            return default
+
+        try:
+            parsed_value = float(raw_value)
+        except ValueError:
+            return default
+
+        return parsed_value if parsed_value > 0 else default
 
     def process_run(self, run_id: str, fits_path: Path) -> None:
         self._run_store.update_run(
@@ -23,8 +56,14 @@ class PipelineEngine:
 
         try:
             fits_summary = self._extract_fits_summary(fits_path)
+            preview_summary = self._render_fits_preview(run_id, fits_path)
             gaia_summary = self._query_gaia_catalog(fits_summary)
             streak_summary = self._detect_streaks(fits_path)
+
+            if preview_summary.get("generated"):
+                fits_summary["preview_image_path"] = preview_summary.get(
+                    "preview_image_path",
+                )
 
             result = {
                 "fits": fits_summary,
@@ -55,9 +94,69 @@ class PipelineEngine:
                 },
             )
 
+    def _render_fits_preview(self, run_id: str, fits_path: Path) -> dict[str, Any]:
+        try:
+            import numpy as np
+            from astropy.io import fits
+            from astropy.visualization import ZScaleInterval
+            from PIL import Image
+        except ImportError:
+            return {
+                "generated": False,
+                "reason": "numpy, astropy or pillow are not available.",
+            }
+
+        with fits.open(fits_path) as hdul:
+            data = hdul[0].data
+
+        if data is None:
+            return {
+                "generated": False,
+                "reason": "FITS file has no image payload.",
+            }
+
+        image_data = np.squeeze(data)
+        if image_data.ndim != 2:
+            return {
+                "generated": False,
+                "reason": "FITS payload is not a 2D frame after squeeze.",
+            }
+
+        finite_mask = np.isfinite(image_data)
+        if not finite_mask.any():
+            return {
+                "generated": False,
+                "reason": "FITS payload has no finite values.",
+            }
+
+        # DS9-like display defaults are closer to a zscale interval with linear mapping.
+        valid_pixels = image_data[finite_mask]
+        zscale = ZScaleInterval()
+        low, high = zscale.get_limits(valid_pixels)
+        if high <= low:
+            low = float(np.percentile(valid_pixels, 5))
+            high = float(np.percentile(valid_pixels, 95))
+            if high <= low:
+                high = low + 1e-6
+
+        clipped = np.clip(image_data, low, high)
+        normalized = (clipped - low) / (high - low)
+        uint8_image = np.uint8(np.round(normalized * 255))
+
+        preview_path = self._run_store.previews_dir / f"{run_id}.png"
+        Image.fromarray(uint8_image, mode="L").save(preview_path, format="PNG")
+
+        return {
+            "generated": True,
+            "preview_image_path": str(preview_path),
+            "width_px": int(uint8_image.shape[1]),
+            "height_px": int(uint8_image.shape[0]),
+        }
+
     def _extract_fits_summary(self, fits_path: Path) -> dict[str, Any]:
         try:
             from astropy.io import fits
+            from astropy.wcs.utils import proj_plane_pixel_scales
             from astropy.wcs import WCS
         except ImportError:
             return {
@@ -78,12 +177,19 @@ class PipelineEngine:
 
         center_ra = None
         center_dec = None
+        fov_width_deg = None
+        fov_height_deg = None
         if has_wcs and len(shape) >= 2:
             center_x = shape[-1] / 2
             center_y = shape[-2] / 2
             center = wcs.pixel_to_world(center_x, center_y)
             center_ra = float(center.ra.deg)
             center_dec = float(center.dec.deg)
+
+            pixel_scales_deg = proj_plane_pixel_scales(wcs.celestial)
+            if len(pixel_scales_deg) >= 2:
+                fov_width_deg = float(abs(pixel_scales_deg[0]) * shape[-1])
+                fov_height_deg = float(abs(pixel_scales_deg[1]) * shape[-2])
 
         return {
             "file": str(fits_path),
@@ -92,6 +198,8 @@ class PipelineEngine:
             "has_wcs": has_wcs,
             "center_ra_deg": center_ra,
             "center_dec_deg": center_dec,
+            "fov_width_deg": fov_width_deg,
+            "fov_height_deg": fov_height_deg,
         }
 
     def _query_gaia_catalog(self, fits_summary: dict[str, Any]) -> dict[str, Any]:
@@ -123,17 +231,39 @@ class PipelineEngine:
                 "stars_count": 0,
             }
 
-        radius = 0.2 * u.deg
+        fov_width_deg = fits_summary.get("fov_width_deg")
+        fov_height_deg = fits_summary.get("fov_height_deg")
+        if fov_width_deg is None or fov_height_deg is None:
+            return {
+                "queried": False,
+                "reason": "FOV is unavailable, cannot derive Gaia cone radius.",
+                "stars_count": 0,
+            }
+
+        radius_deg = 0.5 * math.sqrt((fov_width_deg**2) + (fov_height_deg**2))
+        radius = radius_deg * u.deg
         center = SkyCoord(ra=center_ra * u.deg, dec=center_dec * u.deg, frame="icrs")
+        previous_row_limit = Gaia.ROW_LIMIT
 
         try:
+            Gaia.ROW_LIMIT = self._gaia_row_limit
             job = Gaia.cone_search_async(center, radius=radius)
             table = job.get_results()
+
+            raw_count = int(len(table))
+            filtered_count = raw_count
+            if "phot_g_mean_mag" in table.colnames:
+                table = table[table["phot_g_mean_mag"] <= self._gaia_mag_limit]
+                filtered_count = int(len(table))
+
             return {
                 "queried": True,
-                "stars_count": int(len(table)),
-                "radius_deg": float(radius.value),
-                "note": "Gaia DR3 cone search completed.",
+                "stars_count": filtered_count,
+                "stars_count_raw": raw_count,
+                "radius_deg": float(radius_deg),
+                "row_limit": self._gaia_row_limit,
+                "magnitude_limit_g": self._gaia_mag_limit,
+                "note": "Gaia DR3 cone search completed with configurable limits.",
             }
         except Exception as error:  # noqa: BLE001
             return {
@@ -141,6 +271,8 @@ class PipelineEngine:
                 "reason": f"Gaia query failed: {error}",
                 "stars_count": 0,
             }
+        finally:
+            Gaia.ROW_LIMIT = previous_row_limit
 
     def _detect_streaks(self, fits_path: Path) -> dict[str, Any]:
         try:

@@ -3,6 +3,7 @@ from shutil import copyfileobj
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 
 from app.services.pipeline_engine import PipelineEngine
 from app.services.run_store import RunStore
@@ -91,3 +92,33 @@ def get_pipeline_result(run_id: str) -> dict[str, Any]:
         "result": run.get("result"),
         "error": run.get("error"),
     }
+
+
+@router.get("/runs/{run_id}/preview")
+def get_pipeline_preview(run_id: str) -> FileResponse:
+    """Get generated FITS preview image for a run."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found.",
+        )
+
+    result = run.get("result") or {}
+    fits_data = result.get("fits") or {}
+    preview_image_path = fits_data.get("preview_image_path")
+
+    if not preview_image_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Preview image not available for this run.",
+        )
+
+    preview_path = Path(preview_image_path)
+    if not preview_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Preview image file was not found on server.",
+        )
+
+    return FileResponse(path=preview_path, media_type="image/png")

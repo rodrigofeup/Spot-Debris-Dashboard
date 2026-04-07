@@ -5,3 +5,4 @@ astropy==6.1.7
 astroquery==0.4.9.post1
 numpy==2.2.4
 astride==0.3.5
+Pillow==11.2.1

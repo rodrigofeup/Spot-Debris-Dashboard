@@ -13,11 +13,13 @@ class RunStore:
     def __init__(self) -> None:
         base_dir = Path(os.getenv("SPOTDEBRIS_DATA_DIR", "data")).resolve()
         self._uploads_dir = base_dir / "uploads"
+        self._previews_dir = base_dir / "previews"
         self._runs_dir = base_dir / "runs"
         self._runs_index_path = self._runs_dir / "index.json"
         self._lock = Lock()
 
         self._uploads_dir.mkdir(parents=True, exist_ok=True)
+        self._previews_dir.mkdir(parents=True, exist_ok=True)
         self._runs_dir.mkdir(parents=True, exist_ok=True)
 
         if not self._runs_index_path.exists():
@@ -26,6 +28,10 @@ class RunStore:
     @property
     def uploads_dir(self) -> Path:
         return self._uploads_dir
+
+    @property
+    def previews_dir(self) -> Path:
+        return self._previews_dir
 
     def create_run(self, filename: str, stored_path: str) -> PipelineRun:
         run = PipelineRun(
