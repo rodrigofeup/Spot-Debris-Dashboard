@@ -20,6 +20,51 @@ function DashboardHistoryPage() {
     fetchRuns();
   }, []);
 
+  const historyRows = runs.flatMap((run) => {
+    const candidates = run?.result?.astride?.candidates || [];
+
+    if (candidates.length === 0) {
+      return [
+        {
+          rowId: `${run.run_id}-base`,
+          runId: run.run_id,
+          preview: run.filename,
+          timestamp: run.created_at,
+          classification: '-',
+          accuracy: '-',
+          coordinates: '-',
+          status: run.status,
+          action: run.error ? 'failed' : 'ready',
+        },
+      ];
+    }
+
+    return candidates.map((candidate) => {
+      const score = Number.isFinite(candidate.detection_score)
+        ? candidate.detection_score.toFixed(3)
+        : '-';
+
+      const hasCoordinates = Number.isFinite(candidate.center_ra_deg)
+        && Number.isFinite(candidate.center_dec_deg);
+
+      const coordinates = hasCoordinates
+        ? `${candidate.center_ra_deg.toFixed(6)} / ${candidate.center_dec_deg.toFixed(6)}`
+        : '-';
+
+      return {
+        rowId: `${run.run_id}-${candidate.candidate_id}`,
+        runId: run.run_id,
+        preview: `${run.filename} (${candidate.candidate_id})`,
+        timestamp: run.created_at,
+        classification: candidate.classification || 'pending',
+        accuracy: score,
+        coordinates,
+        status: run.status,
+        action: candidate.classification || 'pending',
+      };
+    });
+  });
+
   return (
     <main className="app-page">
       <div className="dashboard-history-layout">
@@ -43,16 +88,16 @@ function DashboardHistoryPage() {
               </tr>
             </thead>
             <tbody>
-              {runs.map((item) => (
-                <tr key={item.run_id}>
-                  <td>{item.run_id}</td>
-                  <td>{item.filename}</td>
-                  <td>{item.created_at}</td>
-                  <td>-</td>
-                  <td>-</td>
-                  <td>-</td>
+              {historyRows.map((item) => (
+                <tr key={item.rowId}>
+                  <td>{item.runId}</td>
+                  <td>{item.preview}</td>
+                  <td>{item.timestamp}</td>
+                  <td>{item.classification}</td>
+                  <td>{item.accuracy}</td>
+                  <td>{item.coordinates}</td>
                   <td>{item.status}</td>
-                  <td>{item.error ? 'failed' : 'ready'}</td>
+                  <td>{item.action}</td>
                 </tr>
               ))}
             </tbody>

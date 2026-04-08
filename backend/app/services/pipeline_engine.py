@@ -333,9 +333,21 @@ class PipelineEngine:
             Gaia.ROW_LIMIT = previous_row_limit
 
     def _detect_streaks(self, fits_path: Path) -> dict[str, Any]:
+        wcs = None
+        has_celestial_wcs = False
         try:
-            from astride import Streak
-        except ImportError:
+            from astropy.io import fits
+            from astropy.wcs import WCS
+
+            with fits.open(fits_path) as hdul:
+                wcs = WCS(hdul[0].header)
+                has_celestial_wcs = bool(wcs.has_celestial)
+        except Exception:  # noqa: BLE001
+            wcs = None
+            has_celestial_wcs = False
+
+        streak_class = self._load_astride_streak_class()
+        if streak_class is None:
             return {
                 "ran": False,
                 "reason": "astride is not available yet in this environment.",
@@ -344,21 +356,42 @@ class PipelineEngine:
             }
 
         try:
-            detector = Streak(str(fits_path))
+            detector = streak_class(str(fits_path))
             detector.detect()
             streaks = getattr(detector, "streaks", [])
             candidates = []
             for index, streak in enumerate(streaks, start=1):
+                slope_value = streak.get("slope") if isinstance(streak, dict) else getattr(streak, "slope", None)
+                intercept_value = (
+                    streak.get("intercept") if isinstance(streak, dict) else getattr(streak, "intercept", None)
+                )
+                shape_factor_value = (
+                    streak.get("shape_factor") if isinstance(streak, dict) else getattr(streak, "shape_factor", None)
+                )
+
                 candidate: dict[str, Any] = {
                     "candidate_id": f"cand-{index}",
                     "classification": "pending",
-                    "slope": getattr(streak, "slope", None),
-                    "intercept": getattr(streak, "intercept", None),
+                    "slope": float(slope_value) if slope_value is not None else None,
+                    "intercept": float(intercept_value) if intercept_value is not None else None,
+                    "detection_score": (
+                        float(shape_factor_value) if shape_factor_value is not None else None
+                    ),
                 }
 
                 bbox = self._extract_streak_bbox(streak)
                 if bbox is not None:
                     candidate["bbox_px"] = bbox
+
+                    if has_celestial_wcs and wcs is not None:
+                        center_x = bbox["x_min"] + (bbox["width"] / 2.0)
+                        center_y = bbox["y_min"] + (bbox["height"] / 2.0)
+                        try:
+                            sky_coord = wcs.pixel_to_world(center_x, center_y)
+                            candidate["center_ra_deg"] = float(sky_coord.ra.deg)
+                            candidate["center_dec_deg"] = float(sky_coord.dec.deg)
+                        except Exception:  # noqa: BLE001
+                            pass
 
                 candidates.append(candidate)
 
@@ -375,11 +408,53 @@ class PipelineEngine:
                 "candidates_count": 0,
             }
 
+    def _load_astride_streak_class(self) -> Any | None:
+        try:
+            from astride import Streak
+            return Streak
+        except ImportError:
+            pass
+
+        # Compatibility shim for newer photutils where Background2D moved
+        # from top-level namespace to photutils.background.
+        try:
+            import photutils
+            import sys
+            from photutils.background import Background2D, MedianBackground
+
+            setattr(photutils, "Background2D", Background2D)
+            setattr(photutils, "MedianBackground", MedianBackground)
+
+            for module_name in list(sys.modules.keys()):
+                if module_name == "astride" or module_name.startswith("astride."):
+                    del sys.modules[module_name]
+
+            from astride import Streak
+
+            return Streak
+        except Exception:  # noqa: BLE001
+            return None
+
     def _extract_streak_bbox(self, streak: Any) -> dict[str, float] | None:
-        x_min = getattr(streak, "xmin", None)
-        x_max = getattr(streak, "xmax", None)
-        y_min = getattr(streak, "ymin", None)
-        y_max = getattr(streak, "ymax", None)
+        if isinstance(streak, dict):
+            x_min = streak.get("x_min")
+            x_max = streak.get("x_max")
+            y_min = streak.get("y_min")
+            y_max = streak.get("y_max")
+        else:
+            x_min = getattr(streak, "x_min", None)
+            x_max = getattr(streak, "x_max", None)
+            y_min = getattr(streak, "y_min", None)
+            y_max = getattr(streak, "y_max", None)
+
+            if x_min is None:
+                x_min = getattr(streak, "xmin", None)
+            if x_max is None:
+                x_max = getattr(streak, "xmax", None)
+            if y_min is None:
+                y_min = getattr(streak, "ymin", None)
+            if y_max is None:
+                y_max = getattr(streak, "ymax", None)
 
         if all(value is not None for value in (x_min, x_max, y_min, y_max)):
             width = float(x_max) - float(x_min)
@@ -399,8 +474,12 @@ class PipelineEngine:
         except ImportError:
             return None
 
-        x_values = getattr(streak, "x", None)
-        y_values = getattr(streak, "y", None)
+        if isinstance(streak, dict):
+            x_values = streak.get("x")
+            y_values = streak.get("y")
+        else:
+            x_values = getattr(streak, "x", None)
+            y_values = getattr(streak, "y", None)
         if x_values is None or y_values is None:
             return None
 
