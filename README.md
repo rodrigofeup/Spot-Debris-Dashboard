@@ -36,6 +36,7 @@ BACKEND_PORT=8000
 FRONTEND_PORT=5600
 SPOTDEBRIS_GAIA_ROW_LIMIT=5000
 SPOTDEBRIS_GAIA_GMAG_LIMIT=18.5
+SPOTDEBRIS_GAIA_OVERLAY_LIMIT=1000
 ```
 
 Gaia query behavior in this prototype:
@@ -43,6 +44,7 @@ Gaia query behavior in this prototype:
 - cone radius is derived from FITS FOV diagonal
 - row limit is explicit and reproducible (`SPOTDEBRIS_GAIA_ROW_LIMIT`)
 - star count is filtered by Gaia G magnitude (`SPOTDEBRIS_GAIA_GMAG_LIMIT`)
+- rendered star overlays are capped for UI performance (`SPOTDEBRIS_GAIA_OVERLAY_LIMIT`)
 
 Example alternative for restricted environments:
 

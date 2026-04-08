@@ -1,9 +1,21 @@
+import csv
+import io
+import json
 from pathlib import Path
 from shutil import copyfileobj
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Body,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
+from fastapi.responses import FileResponse, Response
 
 from app.services.pipeline_engine import PipelineEngine
 from app.services.run_store import RunStore
@@ -122,3 +134,158 @@ def get_pipeline_preview(run_id: str) -> FileResponse:
         )
 
     return FileResponse(path=preview_path, media_type="image/png")
+
+
+@router.patch("/runs/{run_id}/candidates/{candidate_id}")
+def classify_pipeline_candidate(
+    run_id: str,
+    candidate_id: str,
+    classification: str = Body(..., embed=True),
+) -> dict[str, Any]:
+    """Set candidate classification status for human-in-the-loop validation."""
+    if classification not in {"pending", "confirmed", "rejected"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="classification must be one of: pending, confirmed, rejected.",
+        )
+
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found.",
+        )
+
+    result = run.get("result")
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Run result is not available yet.",
+        )
+
+    astride_result = result.get("astride")
+    if not isinstance(astride_result, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ASTRiDE results are unavailable for this run.",
+        )
+
+    candidates = astride_result.get("candidates")
+    if not isinstance(candidates, list):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No candidates are available for this run.",
+        )
+
+    updated = False
+    for candidate in candidates:
+        if candidate.get("candidate_id") == candidate_id:
+            candidate["classification"] = classification
+            updated = True
+            break
+
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Candidate not found.",
+        )
+
+    astride_result["candidates"] = candidates
+    result["astride"] = astride_result
+    run_store.update_run(run_id, {"result": result})
+
+    return {
+        "run_id": run_id,
+        "candidate_id": candidate_id,
+        "classification": classification,
+    }
+
+
+@router.get("/runs/{run_id}/report")
+def export_pipeline_report(
+    run_id: str,
+    format: str = Query("json", pattern="^(json|csv)$"),
+) -> Response:
+    """Export run report for validated debris candidates."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found.",
+        )
+
+    result = run.get("result") or {}
+    astride_result = result.get("astride") or {}
+    gaia_result = result.get("gaia_dr3") or {}
+    candidates = astride_result.get("candidates") or []
+
+    report_payload = {
+        "run_id": run.get("run_id"),
+        "filename": run.get("filename"),
+        "status": run.get("status"),
+        "created_at": run.get("created_at"),
+        "finished_at": run.get("finished_at"),
+        "gaia": {
+            "stars_count": gaia_result.get("stars_count"),
+            "stars_count_raw": gaia_result.get("stars_count_raw"),
+            "radius_deg": gaia_result.get("radius_deg"),
+            "magnitude_limit_g": gaia_result.get("magnitude_limit_g"),
+        },
+        "candidates": candidates,
+    }
+
+    if format == "json":
+        report_json = json.dumps(report_payload, indent=2, ensure_ascii=True)
+        return Response(
+            content=report_json,
+            media_type="application/json",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="spotdebris-report-{run_id}.json"'
+                ),
+            },
+        )
+
+    csv_headers = [
+        "run_id",
+        "candidate_id",
+        "classification",
+        "slope",
+        "intercept",
+        "x_min_px",
+        "y_min_px",
+        "x_max_px",
+        "y_max_px",
+        "width_px",
+        "height_px",
+    ]
+
+    csv_buffer = io.StringIO()
+    csv_writer = csv.DictWriter(csv_buffer, fieldnames=csv_headers)
+    csv_writer.writeheader()
+    for candidate in candidates:
+        bbox = candidate.get("bbox_px") or {}
+        csv_writer.writerow(
+            {
+                "run_id": run_id,
+                "candidate_id": candidate.get("candidate_id"),
+                "classification": candidate.get("classification", "pending"),
+                "slope": candidate.get("slope"),
+                "intercept": candidate.get("intercept"),
+                "x_min_px": bbox.get("x_min"),
+                "y_min_px": bbox.get("y_min"),
+                "x_max_px": bbox.get("x_max"),
+                "y_max_px": bbox.get("y_max"),
+                "width_px": bbox.get("width"),
+                "height_px": bbox.get("height"),
+            },
+        )
+
+    csv_content = csv_buffer.getvalue()
+    return Response(
+        content=csv_content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="spotdebris-report-{run_id}.csv"',
+        },
+    )

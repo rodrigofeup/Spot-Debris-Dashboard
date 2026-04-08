@@ -17,6 +17,10 @@ class PipelineEngine:
             "SPOTDEBRIS_GAIA_GMAG_LIMIT",
             18.5,
         )
+        self._gaia_overlay_limit = self._read_int_env(
+            "SPOTDEBRIS_GAIA_OVERLAY_LIMIT",
+            1000,
+        )
 
     @staticmethod
     def _read_int_env(name: str, default: int) -> int:
@@ -57,7 +61,7 @@ class PipelineEngine:
         try:
             fits_summary = self._extract_fits_summary(fits_path)
             preview_summary = self._render_fits_preview(run_id, fits_path)
-            gaia_summary = self._query_gaia_catalog(fits_summary)
+            gaia_summary = self._query_gaia_catalog(fits_summary, fits_path)
             streak_summary = self._detect_streaks(fits_path)
 
             if preview_summary.get("generated"):
@@ -202,7 +206,11 @@ class PipelineEngine:
             "fov_height_deg": fov_height_deg,
         }
 
-    def _query_gaia_catalog(self, fits_summary: dict[str, Any]) -> dict[str, Any]:
+    def _query_gaia_catalog(
+        self,
+        fits_summary: dict[str, Any],
+        fits_path: Path,
+    ) -> dict[str, Any]:
         if not fits_summary.get("parsed"):
             return {
                 "queried": False,
@@ -223,6 +231,8 @@ class PipelineEngine:
         try:
             from astropy import units as u
             from astropy.coordinates import SkyCoord
+            from astropy.io import fits
+            from astropy.wcs import WCS
             from astroquery.gaia import Gaia
         except ImportError:
             return {
@@ -256,6 +266,51 @@ class PipelineEngine:
                 table = table[table["phot_g_mean_mag"] <= self._gaia_mag_limit]
                 filtered_count = int(len(table))
 
+            stars_overlay: list[dict[str, Any]] = []
+            shape = fits_summary.get("shape") or []
+            if len(shape) >= 2 and "ra" in table.colnames and "dec" in table.colnames:
+                image_width = float(shape[-1])
+                image_height = float(shape[-2])
+
+                with fits.open(fits_path) as hdul:
+                    wcs = WCS(hdul[0].header)
+
+                if wcs.has_celestial:
+                    x_coords, y_coords = wcs.world_to_pixel_values(
+                        table["ra"],
+                        table["dec"],
+                    )
+
+                    for index, (x_coord, y_coord) in enumerate(
+                        zip(x_coords, y_coords),
+                        start=1,
+                    ):
+                        x_value = float(x_coord)
+                        y_value = float(y_coord)
+                        if (
+                            not math.isfinite(x_value)
+                            or not math.isfinite(y_value)
+                            or x_value < 0
+                            or y_value < 0
+                            or x_value >= image_width
+                            or y_value >= image_height
+                        ):
+                            continue
+
+                        star_overlay = {
+                            "star_id": f"gaia-{index}",
+                            "x_px": x_value,
+                            "y_px": y_value,
+                        }
+                        if "phot_g_mean_mag" in table.colnames:
+                            g_mag = table["phot_g_mean_mag"][index - 1]
+                            if g_mag is not None and g_mag == g_mag:
+                                star_overlay["g_mag"] = float(g_mag)
+
+                        stars_overlay.append(star_overlay)
+                        if len(stars_overlay) >= self._gaia_overlay_limit:
+                            break
+
             return {
                 "queried": True,
                 "stars_count": filtered_count,
@@ -263,6 +318,9 @@ class PipelineEngine:
                 "radius_deg": float(radius_deg),
                 "row_limit": self._gaia_row_limit,
                 "magnitude_limit_g": self._gaia_mag_limit,
+                "stars_overlay": stars_overlay,
+                "stars_overlay_count": len(stars_overlay),
+                "stars_overlay_limit": self._gaia_overlay_limit,
                 "note": "Gaia DR3 cone search completed with configurable limits.",
             }
         except Exception as error:  # noqa: BLE001
@@ -290,13 +348,19 @@ class PipelineEngine:
             detector.detect()
             streaks = getattr(detector, "streaks", [])
             candidates = []
-            for streak in streaks:
-                candidates.append(
-                    {
-                        "slope": getattr(streak, "slope", None),
-                        "intercept": getattr(streak, "intercept", None),
-                    },
-                )
+            for index, streak in enumerate(streaks, start=1):
+                candidate: dict[str, Any] = {
+                    "candidate_id": f"cand-{index}",
+                    "classification": "pending",
+                    "slope": getattr(streak, "slope", None),
+                    "intercept": getattr(streak, "intercept", None),
+                }
+
+                bbox = self._extract_streak_bbox(streak)
+                if bbox is not None:
+                    candidate["bbox_px"] = bbox
+
+                candidates.append(candidate)
 
             return {
                 "ran": True,
@@ -310,3 +374,63 @@ class PipelineEngine:
                 "candidates": [],
                 "candidates_count": 0,
             }
+
+    def _extract_streak_bbox(self, streak: Any) -> dict[str, float] | None:
+        x_min = getattr(streak, "xmin", None)
+        x_max = getattr(streak, "xmax", None)
+        y_min = getattr(streak, "ymin", None)
+        y_max = getattr(streak, "ymax", None)
+
+        if all(value is not None for value in (x_min, x_max, y_min, y_max)):
+            width = float(x_max) - float(x_min)
+            height = float(y_max) - float(y_min)
+            if width > 0 and height > 0:
+                return {
+                    "x_min": float(x_min),
+                    "y_min": float(y_min),
+                    "x_max": float(x_max),
+                    "y_max": float(y_max),
+                    "width": width,
+                    "height": height,
+                }
+
+        try:
+            import numpy as np
+        except ImportError:
+            return None
+
+        x_values = getattr(streak, "x", None)
+        y_values = getattr(streak, "y", None)
+        if x_values is None or y_values is None:
+            return None
+
+        x_array = np.asarray(x_values).flatten()
+        y_array = np.asarray(y_values).flatten()
+        if x_array.size == 0 or y_array.size == 0:
+            return None
+
+        valid_mask = np.isfinite(x_array) & np.isfinite(y_array)
+        if not valid_mask.any():
+            return None
+
+        x_valid = x_array[valid_mask]
+        y_valid = y_array[valid_mask]
+
+        x_min_value = float(np.min(x_valid))
+        x_max_value = float(np.max(x_valid))
+        y_min_value = float(np.min(y_valid))
+        y_max_value = float(np.max(y_valid))
+
+        width = x_max_value - x_min_value
+        height = y_max_value - y_min_value
+        if width <= 0 or height <= 0:
+            return None
+
+        return {
+            "x_min": x_min_value,
+            "y_min": y_min_value,
+            "x_max": x_max_value,
+            "y_max": y_max_value,
+            "width": width,
+            "height": height,
+        }

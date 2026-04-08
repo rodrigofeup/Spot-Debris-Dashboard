@@ -35,6 +35,30 @@ export async function getPipelineResult(runId) {
   return response.data;
 }
 
+export async function updateCandidateClassification(runId, candidateId, classification) {
+  const response = await apiClient.patch(
+    `/api/v1/runs/${runId}/candidates/${candidateId}`,
+    { classification },
+  );
+  return response.data;
+}
+
+export async function downloadRunReport(runId, format) {
+  const response = await apiClient.get(`/api/v1/runs/${runId}/report`, {
+    params: { format },
+    responseType: 'blob',
+  });
+
+  const reportBlobUrl = window.URL.createObjectURL(response.data);
+  const anchor = document.createElement('a');
+  anchor.href = reportBlobUrl;
+  anchor.download = `spotdebris-report-${runId}.${format}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.URL.revokeObjectURL(reportBlobUrl);
+}
+
 export function getPipelinePreviewUrl(runId) {
   return `${API_BASE_URL}/api/v1/runs/${runId}/preview`;
 }
