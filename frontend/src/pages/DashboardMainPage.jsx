@@ -532,6 +532,11 @@ function DashboardMainPage() {
                 {candidateList.map((candidate) => {
                   const isSelected = candidate.candidate_id === selectedCandidateId;
                   const classification = candidate.classification || 'pending';
+                  const hasCandidateCoordinates = Number.isFinite(candidate.center_ra_deg)
+                    && Number.isFinite(candidate.center_dec_deg);
+                  const candidateCoordinatesLabel = hasCandidateCoordinates
+                    ? `RA ${formatRaDegToHms(candidate.center_ra_deg)} | DEC ${formatDecDegToDms(candidate.center_dec_deg)}`
+                    : 'RA/DEC unavailable';
 
                   return (
                     <li className="candidate-item" key={candidate.candidate_id}>
@@ -540,7 +545,8 @@ function DashboardMainPage() {
                         onClick={() => setSelectedCandidateId(candidate.candidate_id)}
                         type="button"
                       >
-                        {candidate.candidate_id} ({classification})
+                        <span className="candidate-title">{candidate.candidate_id} ({classification})</span>
+                        <span className="candidate-coordinates">{candidateCoordinatesLabel}</span>
                       </button>
 
                       <div className="candidate-actions-row">
