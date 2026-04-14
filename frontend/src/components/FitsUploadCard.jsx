@@ -22,11 +22,6 @@ function FitsUploadCard({
 
   return (
     <section className="upload-container">
-      <h1 className="upload-title">Import Telescope Images</h1>
-      <p className="upload-subtitle">
-        Upload a sequence of frames to initialize the dashboard.
-      </p>
-
       <button
         type="button"
         className="dropzone"
@@ -47,9 +42,16 @@ function FitsUploadCard({
         className="hidden-file-input"
       />
 
-      <div className="pipeline-banner">
-        <input type="checkbox" checked readOnly />
-        <span>Auto-run pipeline placeholder enabled for next milestones.</span>
+      <div className="pipeline-info-panel">
+        <div className="pipeline-banner">
+          <span className="pipeline-banner-text">ASTRiDE & Gaia DR3 will run automatically after upload.</span>
+          <span className="pipeline-info-hoverzone">
+            <span className="pipeline-info-trigger">What are ASTRiDE & Gaia DR3 pipelines?</span>
+          </span>
+          <span className="pipeline-banner-detail">
+            ASTRiDE is a streak-detection method that identifies linear moving-object candidates in the .fits frame. Gaia DR3 is the star catalog used to map known stars in the same field, helping separate likely debris tracks from background stars.
+          </span>
+        </div>
       </div>
 
       {selectedFileName && !errorMessage && (

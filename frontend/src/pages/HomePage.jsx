@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import FitsUploadCard from '../components/FitsUploadCard';
+import appLogo from '../assets/spotdebris-logo.svg';
 import { uploadFitsFile } from '../services/api';
 import '../styles/home.css';
 
@@ -45,6 +46,14 @@ function HomePage() {
   return (
     <main className="app-page">
       <div className="home-layout">
+        <div className="home-brand-block">
+          <img alt="SpotDebris logo" className="home-app-logo" src={appLogo} />
+          <h1 className="upload-title">Import Telescope Images</h1>
+          <p className="upload-subtitle">
+            Upload a sequence of frames to initialize the dashboard.
+          </p>
+        </div>
+
         <FitsUploadCard
           onFileSelected={handleFileSelection}
           isLoading={isLoading}

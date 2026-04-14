@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 260" role="img" aria-labelledby="title desc">
+  <title id="title">SpotDebris logo</title>
+  <desc id="desc">Crosshair icon with centered square and SpotDebris wordmark.</desc>
+
+  <defs>
+    <linearGradient id="debrisGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7a00ff"/>
+      <stop offset="100%" stop-color="#0469ff"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(20,20)">
+    <circle cx="110" cy="110" r="104" fill="none" stroke="#d8e0e8" stroke-width="10"/>
+    <line x1="110" y1="14" x2="110" y2="60" stroke="#d8e0e8" stroke-width="10"/>
+    <line x1="110" y1="160" x2="110" y2="206" stroke="#d8e0e8" stroke-width="10"/>
+    <line x1="14" y1="110" x2="60" y2="110" stroke="#d8e0e8" stroke-width="10"/>
+    <line x1="160" y1="110" x2="206" y2="110" stroke="#d8e0e8" stroke-width="10"/>
+    <rect x="78" y="78" width="64" height="64" rx="2" fill="url(#debrisGradient)"/>
+  </g>
+
+  <text x="290" y="175" font-family="Roboto, Inter, Arial, sans-serif" font-size="170" font-weight="700" fill="#d8e0e8">Spot</text>
+  <text x="690" y="175" font-family="Roboto, Inter, Arial, sans-serif" font-size="170" font-weight="700" fill="url(#debrisGradient)">Debris</text>
+</svg>

@@ -108,6 +108,19 @@ body {
   color: var(--text-secondary);
 }
 
+.dashboard-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dashboard-header-logo {
+  width: 186px;
+  max-width: 32vw;
+  height: auto;
+  display: block;
+}
+
 .history-button,
 .back-button {
   border: 1px solid #8b949e;
@@ -140,5 +153,9 @@ body {
 
   .browser-icons {
     min-width: 70px;
+  }
+
+  .dashboard-header-logo {
+    width: 144px;
   }
 }

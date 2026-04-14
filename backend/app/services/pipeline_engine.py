@@ -12,14 +12,18 @@ class PipelineEngine:
 
     def __init__(self, run_store: RunStore) -> None:
         self._run_store = run_store
-        self._gaia_row_limit = self._read_int_env("SPOTDEBRIS_GAIA_ROW_LIMIT", 5000)
+        self._gaia_row_limit = self._read_int_env("SPOTDEBRIS_GAIA_ROW_LIMIT", 50000)
         self._gaia_mag_limit = self._read_float_env(
             "SPOTDEBRIS_GAIA_GMAG_LIMIT",
             18.5,
         )
         self._gaia_overlay_limit = self._read_int_env(
             "SPOTDEBRIS_GAIA_OVERLAY_LIMIT",
-            1000,
+            5000,
+        )
+        self._gaia_overlay_mag_limit = self._read_float_env(
+            "SPOTDEBRIS_GAIA_OVERLAY_GMAG_LIMIT",
+            15.5,
         )
 
     @staticmethod
@@ -251,40 +255,84 @@ class PipelineEngine:
             }
 
         radius_deg = 0.5 * math.sqrt((fov_width_deg**2) + (fov_height_deg**2))
-        radius = radius_deg * u.deg
-        center = SkyCoord(ra=center_ra * u.deg, dec=center_dec * u.deg, frame="icrs")
-        previous_row_limit = Gaia.ROW_LIMIT
+        shape = fits_summary.get("shape") or []
 
+        # For large/warped WCS frames, corner-based separation is safer than
+        # plain pixel-scale FOV approximation and avoids undersized cone radius.
+        if len(shape) >= 2:
+            try:
+                from astropy.io import fits
+                from astropy.wcs import WCS
+
+                with fits.open(fits_path) as hdul:
+                    wcs_for_radius = WCS(hdul[0].header)
+
+                if wcs_for_radius.has_celestial:
+                    center_coord = SkyCoord(
+                        ra=center_ra * u.deg,
+                        dec=center_dec * u.deg,
+                        frame="icrs",
+                    )
+
+                    image_width = float(shape[-1])
+                    image_height = float(shape[-2])
+                    corner_pixels = [
+                        (0.0, 0.0),
+                        (image_width - 1.0, 0.0),
+                        (0.0, image_height - 1.0),
+                        (image_width - 1.0, image_height - 1.0),
+                    ]
+
+                    corner_separations_deg: list[float] = []
+                    for x_corner, y_corner in corner_pixels:
+                        corner_coord = wcs_for_radius.pixel_to_world(x_corner, y_corner)
+                        separation_deg = float(center_coord.separation(corner_coord).deg)
+                        if math.isfinite(separation_deg):
+                            corner_separations_deg.append(separation_deg)
+
+                    if corner_separations_deg:
+                        radius_deg = max(radius_deg, max(corner_separations_deg) * 1.02)
+            except Exception:  # noqa: BLE001
+                pass
+
+        radius = radius_deg * u.deg
         try:
-            Gaia.ROW_LIMIT = self._gaia_row_limit
-            job = Gaia.cone_search_async(center, radius=radius)
+            adql_query = (
+                "SELECT "
+                f"TOP {self._gaia_row_limit} "
+                "source_id, ra, dec, phot_g_mean_mag "
+                "FROM gaiadr3.gaia_source "
+                "WHERE 1 = CONTAINS(" 
+                "POINT('ICRS', ra, dec), "
+                f"CIRCLE('ICRS', {center_ra:.10f}, {center_dec:.10f}, {radius_deg:.10f})"
+                ") "
+                f"AND phot_g_mean_mag <= {self._gaia_mag_limit:.3f} "
+                "ORDER BY random_index"
+            )
+
+            job = Gaia.launch_job_async(adql_query)
             table = job.get_results()
 
             raw_count = int(len(table))
             filtered_count = raw_count
-            if "phot_g_mean_mag" in table.colnames:
-                table = table[table["phot_g_mean_mag"] <= self._gaia_mag_limit]
-                filtered_count = int(len(table))
 
             stars_overlay: list[dict[str, Any]] = []
-            shape = fits_summary.get("shape") or []
             if len(shape) >= 2 and "ra" in table.colnames and "dec" in table.colnames:
                 image_width = float(shape[-1])
                 image_height = float(shape[-2])
+                overlay_table = table.copy()
 
                 with fits.open(fits_path) as hdul:
                     wcs = WCS(hdul[0].header)
 
                 if wcs.has_celestial:
-                    x_coords, y_coords = wcs.world_to_pixel_values(
-                        table["ra"],
-                        table["dec"],
-                    )
-
-                    for index, (x_coord, y_coord) in enumerate(
-                        zip(x_coords, y_coords),
-                        start=1,
-                    ):
+                    for index, row in enumerate(overlay_table, start=1):
+                        ra_value = float(row["ra"])
+                        dec_value = float(row["dec"])
+                        x_coord, y_coord = wcs.world_to_pixel_values(
+                            ra_value,
+                            dec_value,
+                        )
                         x_value = float(x_coord)
                         y_value = float(y_coord)
                         if (
@@ -301,11 +349,27 @@ class PipelineEngine:
                             "star_id": f"gaia-{index}",
                             "x_px": x_value,
                             "y_px": y_value,
+                            "ra_deg": ra_value,
+                            "dec_deg": dec_value,
                         }
+                        if "source_id" in overlay_table.colnames:
+                            source_id = row["source_id"]
+                            if source_id is not None:
+                                source_id_value = str(source_id)
+                                star_overlay["source_id"] = source_id_value
+                                star_overlay["display_name"] = (
+                                    f"Gaia DR3 {source_id_value}"
+                                )
+
                         if "phot_g_mean_mag" in table.colnames:
-                            g_mag = table["phot_g_mean_mag"][index - 1]
-                            if g_mag is not None and g_mag == g_mag:
-                                star_overlay["g_mag"] = float(g_mag)
+                            g_mag = row["phot_g_mean_mag"]
+                            if g_mag is not None:
+                                g_mag_value = float(g_mag)
+                                if math.isfinite(g_mag_value):
+                                    star_overlay["g_mag"] = g_mag_value
+
+                        if "display_name" not in star_overlay:
+                            star_overlay["display_name"] = star_overlay["star_id"]
 
                         stars_overlay.append(star_overlay)
                         if len(stars_overlay) >= self._gaia_overlay_limit:
@@ -321,7 +385,8 @@ class PipelineEngine:
                 "stars_overlay": stars_overlay,
                 "stars_overlay_count": len(stars_overlay),
                 "stars_overlay_limit": self._gaia_overlay_limit,
-                "note": "Gaia DR3 cone search completed with configurable limits.",
+                "overlay_magnitude_limit_g": self._gaia_overlay_mag_limit,
+                "note": "Gaia DR3 cone search completed. Overlay favors brighter notable stars.",
             }
         except Exception as error:  # noqa: BLE001
             return {
@@ -329,8 +394,6 @@ class PipelineEngine:
                 "reason": f"Gaia query failed: {error}",
                 "stars_count": 0,
             }
-        finally:
-            Gaia.ROW_LIMIT = previous_row_limit
 
     def _detect_streaks(self, fits_path: Path) -> dict[str, Any]:
         wcs = None

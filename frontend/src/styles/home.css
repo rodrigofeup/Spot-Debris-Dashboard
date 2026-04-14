@@ -1,7 +1,20 @@
 .home-layout {
   min-height: 100%;
   display: grid;
-  place-items: center;
+  justify-items: center;
+  align-content: center;
+  gap: 16px;
+}
+
+.home-brand-block {
+  display: grid;
+  justify-items: center;
+}
+
+.home-app-logo {
+  width: min(500px, 88vw);
+  height: auto;
+  display: block;
 }
 
 .upload-container {
@@ -23,6 +36,12 @@
   margin: 8px 0 24px;
   text-align: center;
   color: var(--text-secondary);
+}
+
+@media (max-width: 920px) {
+  .home-app-logo {
+    width: min(380px, 88vw);
+  }
 }
 
 .dropzone {
@@ -67,20 +86,64 @@
   display: none;
 }
 
-.pipeline-banner {
+.pipeline-info-panel {
   margin-top: 20px;
+}
+
+.pipeline-banner {
   background: var(--panel-strong);
   border: 2px solid var(--border);
   border-radius: 10px;
-  color: white;
+  color: #d6dde5;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
+  flex-wrap: wrap;
+  text-align: center;
   padding: 12px;
 }
 
-.pipeline-banner input[type='checkbox'] {
-  accent-color: var(--accent-strong);
+.pipeline-info-trigger {
+  color: #9cd4ff;
+  font-style: italic;
+  font-weight: 400;
+  font-size: 0.82rem;
+}
+
+.pipeline-info-hoverzone {
+  display: inline-flex;
+  justify-content: center;
+}
+
+.pipeline-banner-text {
+  color: #d6dde5;
+}
+
+.pipeline-banner-detail {
+  flex-basis: 100%;
+  width: 100%;
+  text-align: left;
+  margin: 0;
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  background: var(--panel-strong);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #c8d1db;
+  line-height: 1.45;
+  padding: 0 12px;
+  transition: max-height 220ms ease, opacity 180ms ease, margin-top 220ms ease, padding 220ms ease, border-color 220ms ease;
+}
+
+.pipeline-info-hoverzone:hover ~ .pipeline-banner-detail,
+.pipeline-info-hoverzone:focus-within ~ .pipeline-banner-detail {
+  max-height: 130px;
+  opacity: 1;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-color: var(--border);
 }
 
 .upload-status {

@@ -49,9 +49,18 @@
 }
 
 .overlay-star {
-  fill: rgba(255, 219, 77, 0.65);
+  /* Keep visual ring-only style but allow clicks in full circle area. */
+  fill: rgba(255, 219, 77, 0.001);
   stroke: #ffd84a;
-  stroke-width: 0.8;
+  stroke-width: 1.3;
+  cursor: pointer;
+  pointer-events: all;
+}
+
+.overlay-star-selected {
+  fill: rgba(255, 248, 176, 0.001);
+  stroke: #fff8b0;
+  stroke-width: 1.9;
 }
 
 .overlay-debris {
@@ -115,6 +124,34 @@
 .sky-cursor-overlay-top {
   top: 10px;
   bottom: auto;
+}
+
+.sky-view-controls {
+  margin: 8px 0 10px;
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: rgba(3, 8, 18, 0.72);
+  border: 1px solid #304057;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.tilt-control {
+  display: grid;
+  gap: 3px;
+  color: #cbd8e7;
+  font-size: 0.77rem;
+}
+
+.tilt-control input {
+  width: 145px;
+}
+
+.tilt-hint {
+  color: #95a7bc;
+  font-size: 0.72rem;
 }
 
 .sky-preview-placeholder {
@@ -198,6 +235,28 @@
 .candidate-action-secondary {
   background: #1a2433;
   color: #adb8c4;
+}
+
+.gaia-star-panel {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #2f3f54;
+  display: grid;
+  gap: 4px;
+}
+
+.gaia-controls-panel {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #2f3f54;
+  display: grid;
+  gap: 8px;
+}
+
+.gaia-star-panel h3 {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #d9e6f4;
 }
 
 .run-processing {

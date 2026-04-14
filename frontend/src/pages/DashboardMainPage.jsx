@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import appLogo from '../assets/spotdebris-logo.svg';
 import {
   downloadRunReport,
   getCursorSkyCoordinates,
@@ -14,6 +15,10 @@ import '../styles/dashboard-main.css';
 
 const ZOOM_PADDING_FACTOR = 0.7;
 const CURSOR_LOOKUP_DEBOUNCE_MS = 90;
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
 
 function buildFocusedViewBox(candidate, frameWidth, frameHeight) {
   const bbox = candidate?.bbox_px;
@@ -116,6 +121,64 @@ function formatDecDegToDms(decDeg) {
   return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
 }
 
+function getGaiaRenderPool(stars, frameWidth, frameHeight, options) {
+  if (!Array.isArray(stars) || stars.length === 0) {
+    return [];
+  }
+
+  const { maxVisible, maxMagnitude } = options;
+
+  const filtered = stars
+    .filter((star) => {
+      if (!Number.isFinite(star?.x_px) || !Number.isFinite(star?.y_px)) {
+        return false;
+      }
+
+      if (Number.isFinite(star?.g_mag)) {
+        return star.g_mag <= maxMagnitude;
+      }
+
+      return true;
+    })
+    .sort((starA, starB) => {
+      const magA = Number.isFinite(starA?.g_mag) ? starA.g_mag : Number.POSITIVE_INFINITY;
+      const magB = Number.isFinite(starB?.g_mag) ? starB.g_mag : Number.POSITIVE_INFINITY;
+      return magA - magB;
+    });
+
+  if (!frameWidth || !frameHeight) {
+    return filtered.slice(0, maxVisible);
+  }
+
+  const gridSize = clamp(Math.round(Math.sqrt(maxVisible)), 2, 16);
+  const bucketCount = gridSize * gridSize;
+  const buckets = Array.from({ length: bucketCount }, () => []);
+
+  filtered.forEach((star) => {
+    const col = clamp(Math.floor((star.x_px / frameWidth) * gridSize), 0, gridSize - 1);
+    const row = clamp(Math.floor((star.y_px / frameHeight) * gridSize), 0, gridSize - 1);
+    const bucketIndex = row * gridSize + col;
+    buckets[bucketIndex].push(star);
+  });
+
+  const selected = [];
+  let hasItems = true;
+  while (selected.length < maxVisible && hasItems) {
+    hasItems = false;
+    for (const bucket of buckets) {
+      if (bucket.length > 0) {
+        selected.push(bucket.shift());
+        hasItems = true;
+        if (selected.length >= maxVisible) {
+          break;
+        }
+      }
+    }
+  }
+
+  return selected;
+}
+
 function DashboardMainPage() {
   const [runId, setRunId] = useState('');
   const [runStatus, setRunStatus] = useState('No run selected');
@@ -124,7 +187,12 @@ function DashboardMainPage() {
   const [previewError, setPreviewError] = useState('');
   const [actionError, setActionError] = useState('');
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
+  const [selectedGaiaStarId, setSelectedGaiaStarId] = useState('');
+  const [gaiaVisibleLimit, setGaiaVisibleLimit] = useState(180);
+  const [gaiaNotabilityMag, setGaiaNotabilityMag] = useState(15.5);
   const [reportExportState, setReportExportState] = useState('idle');
+  const [manualViewBox, setManualViewBox] = useState(null);
+  const [tiltDeg, setTiltDeg] = useState(0);
   const [cursorTelemetry, setCursorTelemetry] = useState({
     visible: false,
     xPx: null,
@@ -135,6 +203,7 @@ function DashboardMainPage() {
     error: '',
   });
   const [isCursorOverlayTopRight, setIsCursorOverlayTopRight] = useState(false);
+  const panStateRef = useRef({ active: false, startX: 0, startY: 0, originalViewBox: null });
   const cursorDebounceTimerRef = useRef(null);
   const cursorRequestSeqRef = useRef(0);
 
@@ -230,6 +299,18 @@ function DashboardMainPage() {
   }, [result?.astride?.candidates]);
 
   useEffect(() => {
+    setSelectedGaiaStarId('');
+  }, [runId, result?.gaia_dr3?.stars_overlay_count]);
+
+  useEffect(() => {
+    const defaultNotability = Number.isFinite(result?.gaia_dr3?.overlay_magnitude_limit_g)
+      ? result.gaia_dr3.overlay_magnitude_limit_g
+      : 15.5;
+    setGaiaNotabilityMag(defaultNotability);
+    setGaiaVisibleLimit(180);
+  }, [result?.gaia_dr3?.stars_overlay_count]);
+
+  useEffect(() => {
     return () => {
       if (cursorDebounceTimerRef.current) {
         window.clearTimeout(cursorDebounceTimerRef.current);
@@ -293,19 +374,31 @@ function DashboardMainPage() {
   );
   const gaiaStars = result?.gaia_dr3?.stars_count ?? '-';
   const gaiaRawStars = result?.gaia_dr3?.stars_count_raw ?? '-';
-  const gaiaOverlayCount = result?.gaia_dr3?.stars_overlay_count ?? '-';
   const gaiaMagLimit = result?.gaia_dr3?.magnitude_limit_g ?? '-';
   const gaiaRowLimit = result?.gaia_dr3?.row_limit ?? '-';
+  const gaiaOverlayMagLimit = result?.gaia_dr3?.overlay_magnitude_limit_g ?? '-';
   const gaiaOverlayStars = result?.gaia_dr3?.stars_overlay ?? [];
-  const isProcessing = runStatus === 'running' || runStatus === 'queued';
-  const hasPreview = runStatus === 'completed' && runId;
-  const previewUrl = hasPreview ? getPipelinePreviewUrl(runId) : '';
+  const gaiaVisibleLimitMax = Math.max(20, Math.min(2000, gaiaOverlayStars.length || 20));
   const frameShape = result?.fits?.shape ?? [];
   const frameWidth = frameShape.length >= 2 ? frameShape[1] : null;
   const frameHeight = frameShape.length >= 2 ? frameShape[0] : null;
-  const previewViewBox = (frameWidth && frameHeight)
+  const gaiaVisibleStars = getGaiaRenderPool(
+    gaiaOverlayStars,
+    frameWidth,
+    frameHeight,
+    {
+      maxVisible: gaiaVisibleLimit,
+      maxMagnitude: gaiaNotabilityMag,
+    },
+  );
+  const selectedGaiaStar = gaiaOverlayStars.find((star) => star.star_id === selectedGaiaStarId) || null;
+  const isProcessing = runStatus === 'running' || runStatus === 'queued';
+  const hasPreview = runStatus === 'completed' && runId;
+  const previewUrl = hasPreview ? getPipelinePreviewUrl(runId) : '';
+  const basePreviewViewBox = (frameWidth && frameHeight)
     ? buildFocusedViewBox(selectedCandidate, frameWidth, frameHeight)
     : '';
+  const activePreviewViewBox = manualViewBox || basePreviewViewBox;
   const fovWidthDeg = result?.fits?.fov_width_deg;
   const fovHeightDeg = result?.fits?.fov_height_deg;
   const fovLabel = Number.isFinite(fovWidthDeg) && Number.isFinite(fovHeightDeg)
@@ -317,6 +410,16 @@ function DashboardMainPage() {
   const decLabel = Number.isFinite(cursorTelemetry.decDeg)
     ? formatDecDegToDms(cursorTelemetry.decDeg)
     : '--';
+  const selectedGaiaRaLabel = Number.isFinite(selectedGaiaStar?.ra_deg)
+    ? formatRaDegToHms(selectedGaiaStar.ra_deg)
+    : '--';
+  const selectedGaiaDecLabel = Number.isFinite(selectedGaiaStar?.dec_deg)
+    ? formatDecDegToDms(selectedGaiaStar.dec_deg)
+    : '--';
+
+  useEffect(() => {
+    setManualViewBox(null);
+  }, [basePreviewViewBox]);
 
   const handlePreviewMouseMove = (event) => {
     if (!hasPreview || !runId || !frameWidth || !frameHeight) {
@@ -336,12 +439,24 @@ function DashboardMainPage() {
       return;
     }
 
+    if (panStateRef.current.active && panStateRef.current.originalViewBox) {
+      const box = panStateRef.current.originalViewBox;
+      const deltaX = event.clientX - panStateRef.current.startX;
+      const deltaY = event.clientY - panStateRef.current.startY;
+      const scaleX = box.width / rect.width;
+      const scaleY = box.height / rect.height;
+      const nextX = clamp(box.x - deltaX * scaleX, 0, Math.max(0, frameWidth - box.width));
+      const nextY = clamp(box.y - deltaY * scaleY, 0, Math.max(0, frameHeight - box.height));
+      setManualViewBox(`${nextX} ${nextY} ${box.width} ${box.height}`);
+      return;
+    }
+
     // Keep the telemetry panel in bottom-right by default and move it to the
     // top-right only when cursor gets close to the panel area.
     const shouldMoveOverlayTop = relativeX > 0.7 && relativeY > 0.68;
     setIsCursorOverlayTopRight(shouldMoveOverlayTop);
 
-    const activeViewBox = parseViewBox(previewViewBox, frameWidth, frameHeight);
+    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
     const xPx = activeViewBox.x + relativeX * activeViewBox.width;
     const yPx = activeViewBox.y + relativeY * activeViewBox.height;
 
@@ -401,6 +516,7 @@ function DashboardMainPage() {
     }
 
     cursorRequestSeqRef.current += 1;
+    panStateRef.current.active = false;
     setIsCursorOverlayTopRight(false);
     setCursorTelemetry((previous) => ({
       ...previous,
@@ -408,6 +524,66 @@ function DashboardMainPage() {
       loading: false,
       error: '',
     }));
+  };
+
+  const handlePreviewMouseDown = (event) => {
+    if (!hasPreview || !frameWidth || !frameHeight) {
+      return;
+    }
+
+    // Pan with middle mouse button drag.
+    if (event.button !== 1) {
+      return;
+    }
+
+    event.preventDefault();
+
+    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+    panStateRef.current = {
+      active: true,
+      startX: event.clientX,
+      startY: event.clientY,
+      originalViewBox: activeViewBox,
+    };
+  };
+
+  const handlePreviewMouseUp = () => {
+    panStateRef.current.active = false;
+  };
+
+  const handlePreviewWheel = (event) => {
+    if (!hasPreview || !frameWidth || !frameHeight) {
+      return;
+    }
+
+    event.preventDefault();
+    const svgElement = event.currentTarget;
+    const rect = svgElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+
+    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+    const relativeX = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const relativeY = clamp((event.clientY - rect.top) / rect.height, 0, 1);
+    const zoomFactor = event.deltaY > 0 ? 1.12 : 0.88;
+
+    const newWidth = clamp(activeViewBox.width * zoomFactor, 40, frameWidth);
+    const newHeight = clamp(activeViewBox.height * zoomFactor, 40, frameHeight);
+    const anchorX = activeViewBox.x + relativeX * activeViewBox.width;
+    const anchorY = activeViewBox.y + relativeY * activeViewBox.height;
+
+    let newX = anchorX - relativeX * newWidth;
+    let newY = anchorY - relativeY * newHeight;
+    newX = clamp(newX, 0, Math.max(0, frameWidth - newWidth));
+    newY = clamp(newY, 0, Math.max(0, frameHeight - newHeight));
+
+    setManualViewBox(`${newX} ${newY} ${newWidth} ${newHeight}`);
+  };
+
+  const handleResetView = () => {
+    setManualViewBox(null);
+    setTiltDeg(0);
   };
 
   useEffect(() => {
@@ -425,7 +601,9 @@ function DashboardMainPage() {
     <main className="app-page">
       <div className="dashboard-main-layout">
         <div className="dashboard-header-row">
-          <h1>Dashboard Main</h1>
+          <div className="dashboard-header-left">
+            <img alt="SpotDebris logo" className="dashboard-header-logo" src={appLogo} />
+          </div>
           <Link className="history-button" to="/dashboard/history">History</Link>
         </div>
 
@@ -438,9 +616,13 @@ function DashboardMainPage() {
                   <svg
                     className="sky-preview-svg"
                     onMouseLeave={handlePreviewMouseLeave}
+                    onMouseDown={handlePreviewMouseDown}
                     onMouseMove={handlePreviewMouseMove}
+                    onMouseUp={handlePreviewMouseUp}
+                    onWheel={handlePreviewWheel}
                     preserveAspectRatio="xMidYMid meet"
-                    viewBox={previewViewBox}
+                    style={{ transform: `rotate(${tiltDeg}deg)` }}
+                    viewBox={activePreviewViewBox}
                   >
                     <image
                       height={frameHeight}
@@ -450,13 +632,14 @@ function DashboardMainPage() {
                       y="0"
                     />
 
-                    {gaiaOverlayStars.map((star) => (
+                    {gaiaVisibleStars.map((star) => (
                       <circle
                         key={star.star_id}
-                        className="overlay-star"
+                        className={`overlay-star ${selectedGaiaStarId === star.star_id ? 'overlay-star-selected' : ''}`}
                         cx={star.x_px}
                         cy={star.y_px}
-                        r="3"
+                        onClick={() => setSelectedGaiaStarId(star.star_id)}
+                        r="4.8"
                       />
                     ))}
 
@@ -500,6 +683,30 @@ function DashboardMainPage() {
                 </p>
               )}
             </div>
+            {hasPreview && (
+              <div className="sky-view-controls">
+                <button
+                  className="candidate-action-button"
+                  onClick={handleResetView}
+                  type="button"
+                >
+                  Reset View
+                </button>
+                <label className="tilt-control" htmlFor="tiltRange">
+                  Tilt
+                  <input
+                    id="tiltRange"
+                    max="25"
+                    min="-25"
+                    onChange={(event) => setTiltDeg(Number(event.target.value))}
+                    type="range"
+                    value={tiltDeg}
+                  />
+                  <span>{tiltDeg} deg</span>
+                </label>
+                <span className="tilt-hint">Zoom: mouse wheel | Pan: middle-button drag</span>
+              </div>
+            )}
             <p className="run-status-text">Run status: {runStatus}</p>
             {isProcessing && (
               <p className="run-processing">Processing pipeline...</p>
@@ -576,9 +783,53 @@ function DashboardMainPage() {
             <h2>Astrometric properties</h2>
             <p>Gaia DR3 stars in FOV: {gaiaStars}</p>
             <p>Gaia DR3 raw stars (before mag filter): {gaiaRawStars}</p>
-            <p>Gaia overlays rendered on image: {gaiaOverlayCount}</p>
+            <p>Gaia overlays rendered on image: {gaiaVisibleStars.length}</p>
             <p>Gaia G magnitude limit: {gaiaMagLimit}</p>
             <p>Gaia query row limit: {gaiaRowLimit}</p>
+            <p>Gaia overlay notable-star limit (G): {gaiaOverlayMagLimit}</p>
+
+            <div className="gaia-controls-panel">
+              <label className="tilt-control" htmlFor="gaiaVisibleLimit">
+                Overlays visible ({gaiaVisibleLimit})
+                <input
+                  id="gaiaVisibleLimit"
+                  max={gaiaVisibleLimitMax}
+                  min="20"
+                  onChange={(event) => setGaiaVisibleLimit(Number(event.target.value))}
+                  step="10"
+                  type="range"
+                  value={gaiaVisibleLimit}
+                />
+              </label>
+
+              <label className="tilt-control" htmlFor="gaiaNotabilityMag">
+                Notability (max G mag: {gaiaNotabilityMag.toFixed(1)})
+                <input
+                  id="gaiaNotabilityMag"
+                  max={Number.isFinite(gaiaMagLimit) ? gaiaMagLimit : 20}
+                  min="6"
+                  onChange={(event) => setGaiaNotabilityMag(Number(event.target.value))}
+                  step="0.1"
+                  type="range"
+                  value={gaiaNotabilityMag}
+                />
+              </label>
+
+            </div>
+
+            <div className="gaia-star-panel">
+              <h3>Selected Gaia Star</h3>
+              {selectedGaiaStar ? (
+                <>
+                  <p>ID: {selectedGaiaStar.source_id ? `Gaia DR3 ${selectedGaiaStar.source_id}` : (selectedGaiaStar.star_id || '-')}</p>
+                  <p>Magnitude (G): {Number.isFinite(selectedGaiaStar.g_mag) ? selectedGaiaStar.g_mag.toFixed(3) : '-'}</p>
+                  <p>Pixel position: {selectedGaiaStar.x_px?.toFixed(1)} / {selectedGaiaStar.y_px?.toFixed(1)}</p>
+                  <p>RA / DEC: {selectedGaiaRaLabel} / {selectedGaiaDecLabel}</p>
+                </>
+              ) : (
+                <p>Click a yellow Gaia overlay star to inspect its metadata.</p>
+              )}
+            </div>
 
             <div className="report-actions-row">
               <button
