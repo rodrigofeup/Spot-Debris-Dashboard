@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import math
 from pathlib import Path
 from shutil import copyfileobj
 from typing import Any
@@ -134,6 +135,101 @@ def get_pipeline_preview(run_id: str) -> FileResponse:
         )
 
     return FileResponse(path=preview_path, media_type="image/png")
+
+
+@router.get("/runs/{run_id}/cursor-coordinates")
+def get_cursor_sky_coordinates(
+    run_id: str,
+    x_px: float = Query(...),
+    y_px: float = Query(...),
+) -> dict[str, Any]:
+    """Convert FITS image pixel coordinates into celestial RA/DEC using WCS."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found.",
+        )
+
+    stored_path = run.get("stored_path")
+    if not stored_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Stored FITS path is unavailable for this run.",
+        )
+
+    fits_path = Path(stored_path)
+    if not fits_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored FITS file not found on server.",
+        )
+
+    if not math.isfinite(x_px) or not math.isfinite(y_px):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="x_px and y_px must be finite numeric values.",
+        )
+
+    try:
+        from astropy.io import fits
+        from astropy.wcs import WCS
+    except ImportError as error:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Astropy runtime dependency missing: {error}",
+        ) from error
+
+    try:
+        with fits.open(fits_path) as hdul:
+            image_hdu = hdul[0]
+            data = image_hdu.data
+            wcs = WCS(image_hdu.header)
+
+        if data is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="FITS payload is unavailable for this run.",
+            )
+
+        if not wcs.has_celestial:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="FITS WCS does not provide celestial coordinates.",
+            )
+
+        image_shape = list(data.shape)
+        if len(image_shape) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="FITS payload is not a 2D frame.",
+            )
+
+        frame_width = float(image_shape[-1])
+        frame_height = float(image_shape[-2])
+        in_frame = 0 <= x_px < frame_width and 0 <= y_px < frame_height
+
+        if not in_frame:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cursor pixel coordinates are outside frame boundaries.",
+            )
+
+        sky_coord = wcs.pixel_to_world(x_px, y_px)
+        return {
+            "run_id": run_id,
+            "x_px": float(x_px),
+            "y_px": float(y_px),
+            "ra_deg": float(sky_coord.ra.deg),
+            "dec_deg": float(sky_coord.dec.deg),
+        }
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to resolve WCS cursor coordinates: {error}",
+        ) from error
 
 
 @router.patch("/runs/{run_id}/candidates/{candidate_id}")

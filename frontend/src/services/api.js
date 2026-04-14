@@ -35,6 +35,16 @@ export async function getPipelineResult(runId) {
   return response.data;
 }
 
+export async function getCursorSkyCoordinates(runId, xPx, yPx) {
+  const response = await apiClient.get(`/api/v1/runs/${runId}/cursor-coordinates`, {
+    params: {
+      x_px: xPx,
+      y_px: yPx,
+    },
+  });
+  return response.data;
+}
+
 export async function updateCandidateClassification(runId, candidateId, classification) {
   const response = await apiClient.patch(
     `/api/v1/runs/${runId}/candidates/${candidateId}`,

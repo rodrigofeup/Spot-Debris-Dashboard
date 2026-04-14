@@ -4,6 +4,52 @@ import { Link } from 'react-router-dom';
 import { getPipelineRuns } from '../services/api';
 import '../styles/dashboard-history.css';
 
+function formatRaDegToHms(raDeg) {
+  if (!Number.isFinite(raDeg)) {
+    return '-';
+  }
+
+  // Right ascension is conventionally represented in hours.
+  const raHours = ((raDeg / 15) % 24 + 24) % 24;
+  const hours = Math.floor(raHours);
+  const minutesFloat = (raHours - hours) * 60;
+  const minutes = Math.floor(minutesFloat);
+  let seconds = (minutesFloat - minutes) * 60;
+
+  if (seconds >= 59.995) {
+    seconds = 0;
+    if (minutes === 59) {
+      return `${String((hours + 1) % 24).padStart(2, '0')}h 00m 00.00s`;
+    }
+    return `${String(hours).padStart(2, '0')}h ${String(minutes + 1).padStart(2, '0')}m 00.00s`;
+  }
+
+  return `${String(hours).padStart(2, '0')}h ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
+}
+
+function formatDecDegToDms(decDeg) {
+  if (!Number.isFinite(decDeg)) {
+    return '-';
+  }
+
+  const sign = decDeg < 0 ? '-' : '+';
+  const absDec = Math.abs(decDeg);
+  const degrees = Math.floor(absDec);
+  const minutesFloat = (absDec - degrees) * 60;
+  const minutes = Math.floor(minutesFloat);
+  let seconds = (minutesFloat - minutes) * 60;
+
+  if (seconds >= 59.995) {
+    seconds = 0;
+    if (minutes === 59) {
+      return `${sign}${String(degrees + 1).padStart(2, '0')}d 00m 00.00s`;
+    }
+    return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes + 1).padStart(2, '0')}m 00.00s`;
+  }
+
+  return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
+}
+
 function DashboardHistoryPage() {
   const [runs, setRuns] = useState([]);
 
@@ -48,7 +94,7 @@ function DashboardHistoryPage() {
         && Number.isFinite(candidate.center_dec_deg);
 
       const coordinates = hasCoordinates
-        ? `${candidate.center_ra_deg.toFixed(6)} / ${candidate.center_dec_deg.toFixed(6)}`
+        ? `${formatRaDegToHms(candidate.center_ra_deg)} / ${formatDecDegToDms(candidate.center_dec_deg)}`
         : '-';
 
       return {

@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import {
   downloadRunReport,
+  getCursorSkyCoordinates,
   getPipelinePreviewUrl,
   getPipelineResult,
+  getPipelineRuns,
   getPipelineRun,
   updateCandidateClassification,
 } from '../services/api';
 import '../styles/dashboard-main.css';
 
 const ZOOM_PADDING_FACTOR = 0.7;
+const CURSOR_LOOKUP_DEBOUNCE_MS = 90;
 
 function buildFocusedViewBox(candidate, frameWidth, frameHeight) {
   const bbox = candidate?.bbox_px;
@@ -40,6 +43,79 @@ function getCandidateOverlayClass(candidate, isSelected) {
   return `overlay-debris ${statusClass} ${isSelected ? 'overlay-debris-selected' : ''}`;
 }
 
+function parseViewBox(viewBoxValue, frameWidth, frameHeight) {
+  if (!viewBoxValue || typeof viewBoxValue !== 'string') {
+    return {
+      x: 0,
+      y: 0,
+      width: frameWidth,
+      height: frameHeight,
+    };
+  }
+
+  const values = viewBoxValue.trim().split(/\s+/).map(Number);
+  if (values.length !== 4 || values.some((value) => Number.isNaN(value))) {
+    return {
+      x: 0,
+      y: 0,
+      width: frameWidth,
+      height: frameHeight,
+    };
+  }
+
+  return {
+    x: values[0],
+    y: values[1],
+    width: values[2],
+    height: values[3],
+  };
+}
+
+function formatRaDegToHms(raDeg) {
+  if (!Number.isFinite(raDeg)) {
+    return '-';
+  }
+
+  const raHours = ((raDeg / 15) % 24 + 24) % 24;
+  const hours = Math.floor(raHours);
+  const minutesFloat = (raHours - hours) * 60;
+  const minutes = Math.floor(minutesFloat);
+  let seconds = (minutesFloat - minutes) * 60;
+
+  if (seconds >= 59.995) {
+    seconds = 0;
+    if (minutes === 59) {
+      return `${String((hours + 1) % 24).padStart(2, '0')}h 00m 00.00s`;
+    }
+    return `${String(hours).padStart(2, '0')}h ${String(minutes + 1).padStart(2, '0')}m 00.00s`;
+  }
+
+  return `${String(hours).padStart(2, '0')}h ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
+}
+
+function formatDecDegToDms(decDeg) {
+  if (!Number.isFinite(decDeg)) {
+    return '-';
+  }
+
+  const sign = decDeg < 0 ? '-' : '+';
+  const absDec = Math.abs(decDeg);
+  const degrees = Math.floor(absDec);
+  const minutesFloat = (absDec - degrees) * 60;
+  const minutes = Math.floor(minutesFloat);
+  let seconds = (minutesFloat - minutes) * 60;
+
+  if (seconds >= 59.995) {
+    seconds = 0;
+    if (minutes === 59) {
+      return `${sign}${String(degrees + 1).padStart(2, '0')}d 00m 00.00s`;
+    }
+    return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes + 1).padStart(2, '0')}m 00.00s`;
+  }
+
+  return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
+}
+
 function DashboardMainPage() {
   const [runId, setRunId] = useState('');
   const [runStatus, setRunStatus] = useState('No run selected');
@@ -49,9 +125,20 @@ function DashboardMainPage() {
   const [actionError, setActionError] = useState('');
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [reportExportState, setReportExportState] = useState('idle');
+  const [cursorTelemetry, setCursorTelemetry] = useState({
+    visible: false,
+    xPx: null,
+    yPx: null,
+    raDeg: null,
+    decDeg: null,
+    loading: false,
+    error: '',
+  });
+  const [isCursorOverlayTopRight, setIsCursorOverlayTopRight] = useState(false);
+  const cursorDebounceTimerRef = useRef(null);
+  const cursorRequestSeqRef = useRef(0);
 
   useEffect(() => {
-    const latestRunId = localStorage.getItem('spotdebris_latest_run_id');
     let timerId;
     let isCancelled = false;
 
@@ -62,16 +149,29 @@ function DashboardMainPage() {
       }
     };
 
-    if (!latestRunId) {
-      setRunStatus('No run selected');
-      return cleanup;
-    }
+    const resolveRunId = async () => {
+      const latestRunId = localStorage.getItem('spotdebris_latest_run_id');
+      if (latestRunId) {
+        return latestRunId;
+      }
 
-    setRunId(latestRunId);
-
-    const fetchRun = async () => {
       try {
-        const run = await getPipelineRun(latestRunId);
+        const runsPayload = await getPipelineRuns();
+        const fallbackRunId = runsPayload?.runs?.[0]?.run_id;
+        if (fallbackRunId) {
+          localStorage.setItem('spotdebris_latest_run_id', fallbackRunId);
+          return fallbackRunId;
+        }
+      } catch {
+        // Handled by caller with generic run fetch error.
+      }
+
+      return '';
+    };
+
+    const fetchRun = async (targetRunId) => {
+      try {
+        const run = await getPipelineRun(targetRunId);
         if (isCancelled) {
           return;
         }
@@ -82,7 +182,7 @@ function DashboardMainPage() {
         setActionError('');
 
         if (run.status === 'completed' || run.status === 'failed') {
-          const runResult = await getPipelineResult(latestRunId);
+          const runResult = await getPipelineResult(targetRunId);
           if (isCancelled) {
             return;
           }
@@ -90,7 +190,7 @@ function DashboardMainPage() {
           return;
         }
 
-        timerId = window.setTimeout(fetchRun, 2000);
+        timerId = window.setTimeout(() => fetchRun(targetRunId), 2000);
       } catch {
         if (isCancelled) {
           return;
@@ -99,7 +199,22 @@ function DashboardMainPage() {
       }
     };
 
-    fetchRun();
+    const startRunTracking = async () => {
+      const resolvedRunId = await resolveRunId();
+      if (isCancelled) {
+        return;
+      }
+
+      if (!resolvedRunId) {
+        setRunStatus('No run selected');
+        return;
+      }
+
+      setRunId(resolvedRunId);
+      fetchRun(resolvedRunId);
+    };
+
+    startRunTracking();
 
     return cleanup;
   }, []);
@@ -113,6 +228,14 @@ function DashboardMainPage() {
 
     setSelectedCandidateId('');
   }, [result?.astride?.candidates]);
+
+  useEffect(() => {
+    return () => {
+      if (cursorDebounceTimerRef.current) {
+        window.clearTimeout(cursorDebounceTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleClassifyCandidate = async (candidateId, classification) => {
     if (!runId) {
@@ -188,6 +311,104 @@ function DashboardMainPage() {
   const fovLabel = Number.isFinite(fovWidthDeg) && Number.isFinite(fovHeightDeg)
     ? `${fovWidthDeg.toFixed(3)} x ${fovHeightDeg.toFixed(3)} deg`
     : 'FOV metadata unavailable';
+  const raLabel = Number.isFinite(cursorTelemetry.raDeg)
+    ? formatRaDegToHms(cursorTelemetry.raDeg)
+    : '--';
+  const decLabel = Number.isFinite(cursorTelemetry.decDeg)
+    ? formatDecDegToDms(cursorTelemetry.decDeg)
+    : '--';
+
+  const handlePreviewMouseMove = (event) => {
+    if (!hasPreview || !runId || !frameWidth || !frameHeight) {
+      return;
+    }
+
+    const svgElement = event.currentTarget;
+    const rect = svgElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+
+    const relativeX = (event.clientX - rect.left) / rect.width;
+    const relativeY = (event.clientY - rect.top) / rect.height;
+
+    if (relativeX < 0 || relativeX > 1 || relativeY < 0 || relativeY > 1) {
+      return;
+    }
+
+    // Keep the telemetry panel in bottom-right by default and move it to the
+    // top-right only when cursor gets close to the panel area.
+    const shouldMoveOverlayTop = relativeX > 0.7 && relativeY > 0.68;
+    setIsCursorOverlayTopRight(shouldMoveOverlayTop);
+
+    const activeViewBox = parseViewBox(previewViewBox, frameWidth, frameHeight);
+    const xPx = activeViewBox.x + relativeX * activeViewBox.width;
+    const yPx = activeViewBox.y + relativeY * activeViewBox.height;
+
+    setCursorTelemetry((previous) => ({
+      ...previous,
+      visible: true,
+      xPx,
+      yPx,
+      loading: true,
+      error: '',
+    }));
+
+    if (cursorDebounceTimerRef.current) {
+      window.clearTimeout(cursorDebounceTimerRef.current);
+    }
+
+    cursorDebounceTimerRef.current = window.setTimeout(async () => {
+      const requestSequence = cursorRequestSeqRef.current + 1;
+      cursorRequestSeqRef.current = requestSequence;
+
+      try {
+        const skyCoordinates = await getCursorSkyCoordinates(runId, xPx, yPx);
+        if (cursorRequestSeqRef.current !== requestSequence) {
+          return;
+        }
+
+        setCursorTelemetry((previous) => ({
+          ...previous,
+          visible: true,
+          xPx: skyCoordinates.x_px,
+          yPx: skyCoordinates.y_px,
+          raDeg: skyCoordinates.ra_deg,
+          decDeg: skyCoordinates.dec_deg,
+          loading: false,
+          error: '',
+        }));
+      } catch {
+        if (cursorRequestSeqRef.current !== requestSequence) {
+          return;
+        }
+
+        setCursorTelemetry((previous) => ({
+          ...previous,
+          visible: true,
+          raDeg: null,
+          decDeg: null,
+          loading: false,
+          error: 'WCS lookup unavailable',
+        }));
+      }
+    }, CURSOR_LOOKUP_DEBOUNCE_MS);
+  };
+
+  const handlePreviewMouseLeave = () => {
+    if (cursorDebounceTimerRef.current) {
+      window.clearTimeout(cursorDebounceTimerRef.current);
+    }
+
+    cursorRequestSeqRef.current += 1;
+    setIsCursorOverlayTopRight(false);
+    setCursorTelemetry((previous) => ({
+      ...previous,
+      visible: false,
+      loading: false,
+      error: '',
+    }));
+  };
 
   useEffect(() => {
     if (!hasPreview) {
@@ -216,6 +437,8 @@ function DashboardMainPage() {
                 <>
                   <svg
                     className="sky-preview-svg"
+                    onMouseLeave={handlePreviewMouseLeave}
+                    onMouseMove={handlePreviewMouseMove}
                     preserveAspectRatio="xMidYMid meet"
                     viewBox={previewViewBox}
                   >
@@ -261,6 +484,15 @@ function DashboardMainPage() {
                   <div className="sky-preview-overlay">
                     <span>FOV: {fovLabel}</span>
                   </div>
+                  {cursorTelemetry.visible && (
+                    <div className={`sky-cursor-overlay ${isCursorOverlayTopRight ? 'sky-cursor-overlay-top' : 'sky-cursor-overlay-bottom'}`}>
+                      <span>Pixel: {cursorTelemetry.xPx?.toFixed(1)} / {cursorTelemetry.yPx?.toFixed(1)}</span>
+                      <span>RA: {raLabel}</span>
+                      <span>DEC: {decLabel}</span>
+                      {cursorTelemetry.loading && <span>Resolving WCS...</span>}
+                      {cursorTelemetry.error && <span>{cursorTelemetry.error}</span>}
+                    </div>
+                  )}
                 </>
               ) : (
                 <p className="sky-preview-placeholder">
