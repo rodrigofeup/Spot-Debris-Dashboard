@@ -22,6 +22,9 @@ class PipelineEngine:
         PREVIEW_COLORMAP_GRAY,
         PREVIEW_COLORMAP_HEAT,
     }
+    STREAK_MERGE_MAX_ANGLE_DEG = 6.0
+    STREAK_MERGE_MIN_LINE_DISTANCE_PX = 6.0
+    STREAK_MERGE_MAX_GAP_PX = 18.0
 
     def __init__(self, run_store: RunStore) -> None:
         self._run_store = run_store
@@ -542,7 +545,7 @@ class PipelineEngine:
                 )
 
                 candidate: dict[str, Any] = {
-                    "candidate_id": f"cand-{index}",
+                    "candidate_id": f"raw-{index}",
                     "classification": "pending",
                     "slope": float(slope_value) if slope_value is not None else None,
                     "intercept": float(intercept_value) if intercept_value is not None else None,
@@ -555,22 +558,27 @@ class PipelineEngine:
                 if bbox is not None:
                     candidate["bbox_px"] = bbox
 
-                    if has_celestial_wcs and wcs is not None:
-                        center_x = bbox["x_min"] + (bbox["width"] / 2.0)
-                        center_y = bbox["y_min"] + (bbox["height"] / 2.0)
-                        try:
-                            sky_coord = wcs.pixel_to_world(center_x, center_y)
-                            candidate["center_ra_deg"] = float(sky_coord.ra.deg)
-                            candidate["center_dec_deg"] = float(sky_coord.dec.deg)
-                        except Exception:  # noqa: BLE001
-                            pass
-
                 candidates.append(candidate)
+
+            merged_candidates = self._merge_colinear_candidates(candidates)
+            for index, candidate in enumerate(merged_candidates, start=1):
+                candidate["candidate_id"] = f"cand-{index}"
+
+                bbox = candidate.get("bbox_px")
+                if bbox is not None and has_celestial_wcs and wcs is not None:
+                    center_x = bbox["x_min"] + (bbox["width"] / 2.0)
+                    center_y = bbox["y_min"] + (bbox["height"] / 2.0)
+                    try:
+                        sky_coord = wcs.pixel_to_world(center_x, center_y)
+                        candidate["center_ra_deg"] = float(sky_coord.ra.deg)
+                        candidate["center_dec_deg"] = float(sky_coord.dec.deg)
+                    except Exception:  # noqa: BLE001
+                        pass
 
             return {
                 "ran": True,
-                "candidates_count": len(candidates),
-                "candidates": candidates,
+                "candidates_count": len(merged_candidates),
+                "candidates": merged_candidates,
             }
         except Exception as error:  # noqa: BLE001
             return {
@@ -685,3 +693,225 @@ class PipelineEngine:
             "width": width,
             "height": height,
         }
+
+    def _merge_colinear_candidates(
+        self,
+        candidates: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if len(candidates) <= 1:
+            return [dict(candidate) for candidate in candidates]
+
+        parent = list(range(len(candidates)))
+
+        def find(index: int) -> int:
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+
+        def union(left: int, right: int) -> None:
+            root_left = find(left)
+            root_right = find(right)
+            if root_left != root_right:
+                parent[root_right] = root_left
+
+        for left_index in range(len(candidates)):
+            for right_index in range(left_index + 1, len(candidates)):
+                if self._should_merge_streak_candidates(
+                    candidates[left_index],
+                    candidates[right_index],
+                ):
+                    union(left_index, right_index)
+
+        grouped: dict[int, list[dict[str, Any]]] = {}
+        for index, candidate in enumerate(candidates):
+            root = find(index)
+            grouped.setdefault(root, []).append(candidate)
+
+        merged_candidates: list[dict[str, Any]] = []
+        for group_candidates in grouped.values():
+            merged_candidates.append(self._merge_candidate_group(group_candidates))
+
+        def candidate_sort_key(candidate: dict[str, Any]) -> tuple[float, float]:
+            bbox = candidate.get("bbox_px") or {}
+            return (
+                float(bbox.get("y_min", 0.0)),
+                float(bbox.get("x_min", 0.0)),
+            )
+
+        merged_candidates.sort(key=candidate_sort_key)
+        return merged_candidates
+
+    def _should_merge_streak_candidates(
+        self,
+        left: dict[str, Any],
+        right: dict[str, Any],
+    ) -> bool:
+        left_bbox = left.get("bbox_px")
+        right_bbox = right.get("bbox_px")
+        if not isinstance(left_bbox, dict) or not isinstance(right_bbox, dict):
+            return False
+
+        left_slope = left.get("slope")
+        left_intercept = left.get("intercept")
+        right_slope = right.get("slope")
+        right_intercept = right.get("intercept")
+        if not all(
+            self._is_finite_number(value)
+            for value in (left_slope, left_intercept, right_slope, right_intercept)
+        ):
+            return False
+
+        angle_left = math.atan(float(left_slope))
+        angle_right = math.atan(float(right_slope))
+        angle_delta = abs(angle_left - angle_right)
+        angle_delta = min(angle_delta, math.pi - angle_delta)
+        if angle_delta > math.radians(self.STREAK_MERGE_MAX_ANGLE_DEG):
+            return False
+
+        left_center = self._bbox_center(left_bbox)
+        right_center = self._bbox_center(right_bbox)
+        if left_center is None or right_center is None:
+            return False
+
+        left_distance_to_right = self._point_to_line_distance(
+            left_center[0],
+            left_center[1],
+            float(right_slope),
+            float(right_intercept),
+        )
+        right_distance_to_left = self._point_to_line_distance(
+            right_center[0],
+            right_center[1],
+            float(left_slope),
+            float(left_intercept),
+        )
+
+        left_diag = math.hypot(float(left_bbox["width"]), float(left_bbox["height"]))
+        right_diag = math.hypot(float(right_bbox["width"]), float(right_bbox["height"]))
+        line_distance_limit = max(
+            self.STREAK_MERGE_MIN_LINE_DISTANCE_PX,
+            0.35 * min(left_diag, right_diag),
+        )
+        if max(left_distance_to_right, right_distance_to_left) > line_distance_limit:
+            return False
+
+        gap = self._bbox_gap_distance(left_bbox, right_bbox)
+        gap_limit = max(
+            self.STREAK_MERGE_MAX_GAP_PX,
+            0.45 * ((left_diag + right_diag) / 2.0),
+        )
+        if gap > gap_limit:
+            return False
+
+        return True
+
+    @staticmethod
+    def _is_finite_number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and math.isfinite(float(value))
+
+    @staticmethod
+    def _bbox_center(bbox: dict[str, Any]) -> tuple[float, float] | None:
+        try:
+            center_x = float(bbox["x_min"]) + (float(bbox["width"]) / 2.0)
+            center_y = float(bbox["y_min"]) + (float(bbox["height"]) / 2.0)
+            return (center_x, center_y)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _point_to_line_distance(
+        point_x: float,
+        point_y: float,
+        slope: float,
+        intercept: float,
+    ) -> float:
+        return abs((slope * point_x) - point_y + intercept) / math.sqrt((slope * slope) + 1.0)
+
+    @staticmethod
+    def _bbox_gap_distance(
+        left_bbox: dict[str, Any],
+        right_bbox: dict[str, Any],
+    ) -> float:
+        left_x_min = float(left_bbox["x_min"])
+        left_x_max = float(left_bbox["x_max"])
+        left_y_min = float(left_bbox["y_min"])
+        left_y_max = float(left_bbox["y_max"])
+
+        right_x_min = float(right_bbox["x_min"])
+        right_x_max = float(right_bbox["x_max"])
+        right_y_min = float(right_bbox["y_min"])
+        right_y_max = float(right_bbox["y_max"])
+
+        gap_x = max(0.0, max(right_x_min - left_x_max, left_x_min - right_x_max))
+        gap_y = max(0.0, max(right_y_min - left_y_max, left_y_min - right_y_max))
+        return math.hypot(gap_x, gap_y)
+
+    def _merge_candidate_group(
+        self,
+        group_candidates: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        if len(group_candidates) == 1:
+            return dict(group_candidates[0])
+
+        merged_candidate: dict[str, Any] = {
+            "classification": "pending",
+        }
+
+        bbox_values = [
+            candidate.get("bbox_px")
+            for candidate in group_candidates
+            if isinstance(candidate.get("bbox_px"), dict)
+        ]
+        if bbox_values:
+            x_min = min(float(bbox["x_min"]) for bbox in bbox_values)
+            y_min = min(float(bbox["y_min"]) for bbox in bbox_values)
+            x_max = max(float(bbox["x_max"]) for bbox in bbox_values)
+            y_max = max(float(bbox["y_max"]) for bbox in bbox_values)
+            merged_candidate["bbox_px"] = {
+                "x_min": x_min,
+                "y_min": y_min,
+                "x_max": x_max,
+                "y_max": y_max,
+                "width": x_max - x_min,
+                "height": y_max - y_min,
+            }
+
+        weighted_slope = 0.0
+        weighted_intercept = 0.0
+        total_weight = 0.0
+        for candidate in group_candidates:
+            bbox = candidate.get("bbox_px") or {}
+            slope = candidate.get("slope")
+            intercept = candidate.get("intercept")
+            if not all(self._is_finite_number(value) for value in (slope, intercept)):
+                continue
+
+            width = float(bbox.get("width", 0.0))
+            height = float(bbox.get("height", 0.0))
+            weight = max(1.0, math.hypot(width, height))
+            weighted_slope += float(slope) * weight
+            weighted_intercept += float(intercept) * weight
+            total_weight += weight
+
+        if total_weight > 0:
+            merged_candidate["slope"] = weighted_slope / total_weight
+            merged_candidate["intercept"] = weighted_intercept / total_weight
+        else:
+            merged_candidate["slope"] = None
+            merged_candidate["intercept"] = None
+
+        scores = [
+            float(candidate["detection_score"])
+            for candidate in group_candidates
+            if self._is_finite_number(candidate.get("detection_score"))
+        ]
+        merged_candidate["detection_score"] = max(scores) if scores else None
+
+        merged_candidate["merged_from"] = [
+            str(candidate.get("candidate_id", ""))
+            for candidate in group_candidates
+            if candidate.get("candidate_id")
+        ]
+
+        return merged_candidate

@@ -620,6 +620,10 @@ function DashboardMainPage() {
     gammaDragRef.current.active = false;
   };
 
+  const handlePreviewBackgroundClick = () => {
+    setSelectedCandidateId('');
+  };
+
   const handlePreviewContextMenu = (event) => {
     event.preventDefault();
   };
@@ -688,6 +692,7 @@ function DashboardMainPage() {
                 <>
                   <svg
                     className="sky-preview-svg"
+                    onClick={handlePreviewBackgroundClick}
                     onContextMenu={handlePreviewContextMenu}
                     onMouseLeave={handlePreviewMouseLeave}
                     onMouseDown={handlePreviewMouseDown}
@@ -712,7 +717,10 @@ function DashboardMainPage() {
                         className={`overlay-star ${selectedGaiaStarId === star.star_id ? 'overlay-star-selected' : ''}`}
                         cx={star.x_px}
                         cy={star.y_px}
-                        onClick={() => setSelectedGaiaStarId(star.star_id)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelectedGaiaStarId(star.star_id);
+                        }}
                         r="4.8"
                       />
                     ))}
@@ -730,7 +738,10 @@ function DashboardMainPage() {
                           key={candidate.candidate_id}
                           className={getCandidateOverlayClass(candidate, isSelected)}
                           height={bbox.height}
-                          onClick={() => setSelectedCandidateId(candidate.candidate_id)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedCandidateId(candidate.candidate_id);
+                          }}
                           width={bbox.width}
                           x={bbox.x_min}
                           y={bbox.y_min}

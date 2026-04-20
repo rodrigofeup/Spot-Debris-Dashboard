@@ -70,7 +70,20 @@
 }
 
 .overlay-debris-pending {
-  stroke: #2dd36f;
+  stroke: transparent;
+  fill: rgba(45, 211, 111, 0.001);
+}
+
+.overlay-debris-pending:hover {
+  fill: transparent;
+  stroke: #ff5a36;
+  stroke-dasharray: 6 4;
+}
+
+.overlay-debris-pending.overlay-debris-selected {
+  fill: transparent;
+  stroke: #ff5a36;
+  stroke-dasharray: 6 4;
 }
 
 .overlay-debris-confirmed {
