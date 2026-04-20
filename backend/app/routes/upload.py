@@ -108,7 +108,12 @@ def get_pipeline_result(run_id: str) -> dict[str, Any]:
 
 
 @router.get("/runs/{run_id}/preview")
-def get_pipeline_preview(run_id: str) -> FileResponse:
+def get_pipeline_preview(
+    run_id: str,
+    stretch: str = Query(PipelineEngine.PREVIEW_STRETCH_LINEAR_ZSCALE),
+    colormap: str = Query(PipelineEngine.PREVIEW_COLORMAP_GRAY),
+    gamma: float = Query(1.0),
+) -> FileResponse:
     """Get generated FITS preview image for a run."""
     run = run_store.get_run(run_id)
     if run is None:
@@ -117,24 +122,96 @@ def get_pipeline_preview(run_id: str) -> FileResponse:
             detail="Run not found.",
         )
 
+    if stretch not in PipelineEngine.PREVIEW_STRETCH_MODES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Unsupported stretch mode. "
+                f"Use one of: {sorted(PipelineEngine.PREVIEW_STRETCH_MODES)}"
+            ),
+        )
+
+    if colormap not in PipelineEngine.PREVIEW_COLORMAP_MODES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Unsupported colormap mode. "
+                f"Use one of: {sorted(PipelineEngine.PREVIEW_COLORMAP_MODES)}"
+            ),
+        )
+
+    if not math.isfinite(gamma) or gamma <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Gamma must be a finite value greater than zero.",
+        )
+
     result = run.get("result") or {}
     fits_data = result.get("fits") or {}
     preview_image_path = fits_data.get("preview_image_path")
 
-    if not preview_image_path:
+    if (
+        stretch == PipelineEngine.PREVIEW_STRETCH_LINEAR_ZSCALE
+        and colormap == PipelineEngine.PREVIEW_COLORMAP_GRAY
+        and abs(gamma - 1.0) < 1e-9
+    ):
+        if not preview_image_path:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Preview image not available for this run.",
+            )
+
+        preview_path = Path(preview_image_path)
+        if not preview_path.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Preview image file was not found on server.",
+            )
+
+        return FileResponse(path=preview_path, media_type="image/png")
+
+    stored_path = run.get("stored_path")
+    if not stored_path:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Preview image not available for this run.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Stored FITS path is unavailable for this run.",
         )
 
-    preview_path = Path(preview_image_path)
-    if not preview_path.exists():
+    fits_path = Path(stored_path)
+    if not fits_path.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Preview image file was not found on server.",
+            detail="Stored FITS file not found on server.",
         )
 
-    return FileResponse(path=preview_path, media_type="image/png")
+    preview_summary = pipeline_engine.render_fits_preview_with_stretch(
+        run_id,
+        fits_path,
+        stretch,
+        colormap,
+        gamma,
+    )
+    if not preview_summary.get("generated"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=preview_summary.get("reason", "Failed to generate FITS preview."),
+        )
+
+    preview_variant_path_raw = preview_summary.get("preview_image_path")
+    if not preview_variant_path_raw:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Preview generation did not return a file path.",
+        )
+
+    preview_variant_path = Path(preview_variant_path_raw)
+    if not preview_variant_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Generated preview image file was not found on server.",
+        )
+
+    return FileResponse(path=preview_variant_path, media_type="image/png")
 
 
 @router.get("/runs/{run_id}/cursor-coordinates")

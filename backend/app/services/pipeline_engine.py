@@ -10,6 +10,19 @@ from app.services.run_store import RunStore
 class PipelineEngine:
     """Coordinates FITS parsing, Gaia DR3 query and streak detection."""
 
+    PREVIEW_STRETCH_LINEAR_ZSCALE = "linear_zscale"
+    PREVIEW_STRETCH_HISTEQ = "histeq"
+    PREVIEW_STRETCH_MODES = {
+        PREVIEW_STRETCH_LINEAR_ZSCALE,
+        PREVIEW_STRETCH_HISTEQ,
+    }
+    PREVIEW_COLORMAP_GRAY = "gray"
+    PREVIEW_COLORMAP_HEAT = "heat"
+    PREVIEW_COLORMAP_MODES = {
+        PREVIEW_COLORMAP_GRAY,
+        PREVIEW_COLORMAP_HEAT,
+    }
+
     def __init__(self, run_store: RunStore) -> None:
         self._run_store = run_store
         self._gaia_row_limit = self._read_int_env("SPOTDEBRIS_GAIA_ROW_LIMIT", 50000)
@@ -103,6 +116,22 @@ class PipelineEngine:
             )
 
     def _render_fits_preview(self, run_id: str, fits_path: Path) -> dict[str, Any]:
+        return self.render_fits_preview_with_stretch(
+            run_id,
+            fits_path,
+            self.PREVIEW_STRETCH_LINEAR_ZSCALE,
+            self.PREVIEW_COLORMAP_GRAY,
+            1.0,
+        )
+
+    def render_fits_preview_with_stretch(
+        self,
+        run_id: str,
+        fits_path: Path,
+        stretch_mode: str,
+        colormap: str,
+        gamma: float,
+    ) -> dict[str, Any]:
         try:
             import numpy as np
             from astropy.io import fits
@@ -112,6 +141,30 @@ class PipelineEngine:
             return {
                 "generated": False,
                 "reason": "numpy, astropy or pillow are not available.",
+            }
+
+        if stretch_mode not in self.PREVIEW_STRETCH_MODES:
+            return {
+                "generated": False,
+                "reason": (
+                    "Unsupported preview stretch mode. "
+                    f"Use one of: {sorted(self.PREVIEW_STRETCH_MODES)}"
+                ),
+            }
+
+        if colormap not in self.PREVIEW_COLORMAP_MODES:
+            return {
+                "generated": False,
+                "reason": (
+                    "Unsupported preview colormap. "
+                    f"Use one of: {sorted(self.PREVIEW_COLORMAP_MODES)}"
+                ),
+            }
+
+        if not math.isfinite(gamma) or gamma <= 0:
+            return {
+                "generated": False,
+                "reason": "Gamma must be a finite value greater than zero.",
             }
 
         with fits.open(fits_path) as hdul:
@@ -149,16 +202,72 @@ class PipelineEngine:
 
         clipped = np.clip(image_data, low, high)
         normalized = (clipped - low) / (high - low)
+
+        if stretch_mode == self.PREVIEW_STRETCH_HISTEQ:
+            finite_values = normalized[finite_mask]
+            bins = 1024
+            histogram, bin_edges = np.histogram(
+                finite_values,
+                bins=bins,
+                range=(0.0, 1.0),
+            )
+            cdf = histogram.cumsum().astype(np.float64)
+            if cdf[-1] > 0:
+                cdf /= cdf[-1]
+                normalized = np.interp(normalized, bin_edges[:-1], cdf)
+
+        normalized = np.clip(normalized, 0.0, 1.0)
+        if gamma != 1.0:
+            normalized = np.power(normalized, 1.0 / gamma)
+            normalized = np.clip(normalized, 0.0, 1.0)
+        normalized[~finite_mask] = 0.0
         uint8_image = np.uint8(np.round(normalized * 255))
 
-        preview_path = self._run_store.previews_dir / f"{run_id}.png"
-        Image.fromarray(uint8_image, mode="L").save(preview_path, format="PNG")
+        gamma_code = f"{gamma:.3f}".replace(".", "p")
+        if (
+            stretch_mode == self.PREVIEW_STRETCH_LINEAR_ZSCALE
+            and colormap == self.PREVIEW_COLORMAP_GRAY
+            and gamma_code == "1p000"
+        ):
+            preview_filename = f"{run_id}.png"
+        else:
+            preview_filename = (
+                f"{run_id}_{stretch_mode}_{colormap}_g{gamma_code}.png"
+            )
+
+        preview_path = self._run_store.previews_dir / preview_filename
+
+        if not preview_path.exists():
+            if colormap == self.PREVIEW_COLORMAP_GRAY:
+                Image.fromarray(uint8_image, mode="L").save(preview_path, format="PNG")
+            else:
+                lut_x = np.array([0.0, 0.4, 0.75, 1.0])
+                lut_r = np.array([0.0, 220.0, 255.0, 255.0])
+                lut_g = np.array([0.0, 0.0, 220.0, 255.0])
+                lut_b = np.array([0.0, 0.0, 0.0, 255.0])
+                lut_domain = np.linspace(0.0, 1.0, 256)
+                lut_red = np.interp(lut_domain, lut_x, lut_r).astype(np.uint8)
+                lut_green = np.interp(lut_domain, lut_x, lut_g).astype(np.uint8)
+                lut_blue = np.interp(lut_domain, lut_x, lut_b).astype(np.uint8)
+
+                rgb_image = np.stack(
+                    [
+                        lut_red[uint8_image],
+                        lut_green[uint8_image],
+                        lut_blue[uint8_image],
+                    ],
+                    axis=-1,
+                )
+                Image.fromarray(rgb_image, mode="RGB").save(preview_path, format="PNG")
 
         return {
             "generated": True,
             "preview_image_path": str(preview_path),
             "width_px": int(uint8_image.shape[1]),
             "height_px": int(uint8_image.shape[0]),
+            "stretch_mode": stretch_mode,
+            "colormap": colormap,
+            "gamma": float(gamma),
         }
 
     def _extract_fits_summary(self, fits_path: Path) -> dict[str, Any]:

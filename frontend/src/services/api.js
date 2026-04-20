@@ -69,8 +69,29 @@ export async function downloadRunReport(runId, format) {
   window.URL.revokeObjectURL(reportBlobUrl);
 }
 
-export function getPipelinePreviewUrl(runId) {
-  return `${API_BASE_URL}/api/v1/runs/${runId}/preview`;
+export function getPipelinePreviewUrl(
+  runId,
+  stretch = 'linear_zscale',
+  colormap = 'gray',
+  gamma = 1,
+) {
+  const params = new URLSearchParams();
+  if (stretch && stretch !== 'linear_zscale') {
+    params.set('stretch', stretch);
+  }
+  if (colormap && colormap !== 'gray') {
+    params.set('colormap', colormap);
+  }
+  if (Number.isFinite(gamma) && Math.abs(gamma - 1) > 1e-6) {
+    params.set('gamma', gamma.toFixed(3));
+  }
+
+  const queryString = params.toString();
+  if (!queryString) {
+    return `${API_BASE_URL}/api/v1/runs/${runId}/preview`;
+  }
+
+  return `${API_BASE_URL}/api/v1/runs/${runId}/preview?${queryString}`;
 }
 
 export default apiClient;

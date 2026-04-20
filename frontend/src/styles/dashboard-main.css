@@ -78,7 +78,19 @@
 }
 
 .overlay-debris-rejected {
-  stroke: #768390;
+  stroke: transparent;
+  fill: rgba(255, 90, 54, 0.001);
+}
+
+.overlay-debris-rejected:hover {
+  fill: transparent;
+  stroke: #ff5a36;
+  stroke-dasharray: 6 4;
+}
+
+.overlay-debris-rejected.overlay-debris-selected {
+  fill: transparent;
+  stroke: #ff5a36;
   stroke-dasharray: 6 4;
 }
 
@@ -147,6 +159,15 @@
 
 .tilt-control input {
   width: 145px;
+}
+
+.tilt-control select {
+  width: 165px;
+  background: #0f1724;
+  color: #d7e1eb;
+  border: 1px solid #33465e;
+  border-radius: 6px;
+  padding: 3px 6px;
 }
 
 .tilt-hint {

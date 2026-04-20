@@ -15,6 +15,8 @@ import '../styles/dashboard-main.css';
 
 const ZOOM_PADDING_FACTOR = 0.7;
 const CURSOR_LOOKUP_DEBOUNCE_MS = 90;
+const PREVIEW_GAMMA_MIN = 0.2;
+const PREVIEW_GAMMA_MAX = 3.0;
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
@@ -193,6 +195,10 @@ function DashboardMainPage() {
   const [reportExportState, setReportExportState] = useState('idle');
   const [manualViewBox, setManualViewBox] = useState(null);
   const [tiltDeg, setTiltDeg] = useState(0);
+  const [previewStretchMode, setPreviewStretchMode] = useState('linear_zscale');
+  const [previewColormap, setPreviewColormap] = useState('gray');
+  const [previewGamma, setPreviewGamma] = useState(1);
+  const [previewGammaApplied, setPreviewGammaApplied] = useState(1);
   const [cursorTelemetry, setCursorTelemetry] = useState({
     visible: false,
     xPx: null,
@@ -204,7 +210,9 @@ function DashboardMainPage() {
   });
   const [isCursorOverlayTopRight, setIsCursorOverlayTopRight] = useState(false);
   const panStateRef = useRef({ active: false, startX: 0, startY: 0, originalViewBox: null });
+  const gammaDragRef = useRef({ active: false, startX: 0, startGamma: 1 });
   const cursorDebounceTimerRef = useRef(null);
+  const previewGammaDebounceRef = useRef(null);
   const cursorRequestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -289,18 +297,46 @@ function DashboardMainPage() {
   }, []);
 
   useEffect(() => {
-    const firstCandidateId = result?.astride?.candidates?.[0]?.candidate_id;
-    if (firstCandidateId) {
-      setSelectedCandidateId(firstCandidateId);
+    if (!selectedCandidateId) {
       return;
     }
 
-    setSelectedCandidateId('');
-  }, [result?.astride?.candidates]);
+    const candidates = result?.astride?.candidates ?? [];
+    const selectedStillExists = candidates.some(
+      (candidate) => candidate.candidate_id === selectedCandidateId,
+    );
+
+    if (!selectedStillExists) {
+      setSelectedCandidateId('');
+    }
+  }, [result?.astride?.candidates, selectedCandidateId]);
 
   useEffect(() => {
     setSelectedGaiaStarId('');
   }, [runId, result?.gaia_dr3?.stars_overlay_count]);
+
+  useEffect(() => {
+    setPreviewStretchMode('linear_zscale');
+    setPreviewColormap('gray');
+    setPreviewGamma(1);
+    setPreviewGammaApplied(1);
+  }, [runId]);
+
+  useEffect(() => {
+    if (previewGammaDebounceRef.current) {
+      window.clearTimeout(previewGammaDebounceRef.current);
+    }
+
+    previewGammaDebounceRef.current = window.setTimeout(() => {
+      setPreviewGammaApplied(previewGamma);
+    }, 90);
+
+    return () => {
+      if (previewGammaDebounceRef.current) {
+        window.clearTimeout(previewGammaDebounceRef.current);
+      }
+    };
+  }, [previewGamma]);
 
   useEffect(() => {
     const defaultNotability = Number.isFinite(result?.gaia_dr3?.overlay_magnitude_limit_g)
@@ -345,6 +381,13 @@ function DashboardMainPage() {
           },
         };
       });
+
+      if (
+        (classification === 'rejected' || classification === 'confirmed')
+        && selectedCandidateId === candidateId
+      ) {
+        setSelectedCandidateId('');
+      }
     } catch {
       setActionError('Failed to update candidate classification.');
     }
@@ -394,7 +437,9 @@ function DashboardMainPage() {
   const selectedGaiaStar = gaiaOverlayStars.find((star) => star.star_id === selectedGaiaStarId) || null;
   const isProcessing = runStatus === 'running' || runStatus === 'queued';
   const hasPreview = runStatus === 'completed' && runId;
-  const previewUrl = hasPreview ? getPipelinePreviewUrl(runId) : '';
+  const previewUrl = hasPreview
+    ? getPipelinePreviewUrl(runId, previewStretchMode, previewColormap, previewGammaApplied)
+    : '';
   const basePreviewViewBox = (frameWidth && frameHeight)
     ? buildFocusedViewBox(selectedCandidate, frameWidth, frameHeight)
     : '';
@@ -448,6 +493,17 @@ function DashboardMainPage() {
       const nextX = clamp(box.x - deltaX * scaleX, 0, Math.max(0, frameWidth - box.width));
       const nextY = clamp(box.y - deltaY * scaleY, 0, Math.max(0, frameHeight - box.height));
       setManualViewBox(`${nextX} ${nextY} ${box.width} ${box.height}`);
+      return;
+    }
+
+    if (gammaDragRef.current.active) {
+      const deltaX = event.clientX - gammaDragRef.current.startX;
+      const nextGamma = clamp(
+        gammaDragRef.current.startGamma + deltaX * 0.006,
+        PREVIEW_GAMMA_MIN,
+        PREVIEW_GAMMA_MAX,
+      );
+      setPreviewGamma(Number(nextGamma.toFixed(3)));
       return;
     }
 
@@ -517,6 +573,7 @@ function DashboardMainPage() {
 
     cursorRequestSeqRef.current += 1;
     panStateRef.current.active = false;
+    gammaDragRef.current.active = false;
     setIsCursorOverlayTopRight(false);
     setCursorTelemetry((previous) => ({
       ...previous,
@@ -528,6 +585,17 @@ function DashboardMainPage() {
 
   const handlePreviewMouseDown = (event) => {
     if (!hasPreview || !frameWidth || !frameHeight) {
+      return;
+    }
+
+    // Adjust display gamma with right mouse button drag.
+    if (event.button === 2) {
+      event.preventDefault();
+      gammaDragRef.current = {
+        active: true,
+        startX: event.clientX,
+        startGamma: previewGamma,
+      };
       return;
     }
 
@@ -549,6 +617,11 @@ function DashboardMainPage() {
 
   const handlePreviewMouseUp = () => {
     panStateRef.current.active = false;
+    gammaDragRef.current.active = false;
+  };
+
+  const handlePreviewContextMenu = (event) => {
+    event.preventDefault();
   };
 
   const handlePreviewWheel = (event) => {
@@ -615,6 +688,7 @@ function DashboardMainPage() {
                 <>
                   <svg
                     className="sky-preview-svg"
+                    onContextMenu={handlePreviewContextMenu}
                     onMouseLeave={handlePreviewMouseLeave}
                     onMouseDown={handlePreviewMouseDown}
                     onMouseMove={handlePreviewMouseMove}
@@ -704,7 +778,42 @@ function DashboardMainPage() {
                   />
                   <span>{tiltDeg} deg</span>
                 </label>
+                <label className="tilt-control" htmlFor="previewStretchMode">
+                  Display stretch
+                  <select
+                    id="previewStretchMode"
+                    onChange={(event) => setPreviewStretchMode(event.target.value)}
+                    value={previewStretchMode}
+                  >
+                    <option value="linear_zscale">Linear + zscale</option>
+                    <option value="histeq">Histogram equalize</option>
+                  </select>
+                </label>
+                <label className="tilt-control" htmlFor="previewColormap">
+                  Colormap
+                  <select
+                    id="previewColormap"
+                    onChange={(event) => setPreviewColormap(event.target.value)}
+                    value={previewColormap}
+                  >
+                    <option value="gray">Gray</option>
+                    <option value="heat">Heat</option>
+                  </select>
+                </label>
+                <label className="tilt-control" htmlFor="previewGamma">
+                  Gamma ({previewGamma.toFixed(2)})
+                  <input
+                    id="previewGamma"
+                    max={PREVIEW_GAMMA_MAX}
+                    min={PREVIEW_GAMMA_MIN}
+                    onChange={(event) => setPreviewGamma(Number(event.target.value))}
+                    step="0.01"
+                    type="range"
+                    value={previewGamma}
+                  />
+                </label>
                 <span className="tilt-hint">Zoom: mouse wheel | Pan: middle-button drag</span>
+                <span className="tilt-hint">Gamma: right-button drag left/right over image</span>
               </div>
             )}
             <p className="run-status-text">Run status: {runStatus}</p>
