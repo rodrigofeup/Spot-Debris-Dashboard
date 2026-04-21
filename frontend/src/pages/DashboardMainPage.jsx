@@ -194,11 +194,11 @@ function DashboardMainPage() {
   const [gaiaNotabilityMag, setGaiaNotabilityMag] = useState(15.5);
   const [reportExportState, setReportExportState] = useState('idle');
   const [manualViewBox, setManualViewBox] = useState(null);
-  const [tiltDeg, setTiltDeg] = useState(0);
   const [previewStretchMode, setPreviewStretchMode] = useState('linear_zscale');
   const [previewColormap, setPreviewColormap] = useState('gray');
   const [previewGamma, setPreviewGamma] = useState(1);
   const [previewGammaApplied, setPreviewGammaApplied] = useState(1);
+  const [activeDashboardView, setActiveDashboardView] = useState('image');
   const [cursorTelemetry, setCursorTelemetry] = useState({
     visible: false,
     xPx: null,
@@ -210,7 +210,6 @@ function DashboardMainPage() {
   });
   const [isCursorOverlayTopRight, setIsCursorOverlayTopRight] = useState(false);
   const panStateRef = useRef({ active: false, startX: 0, startY: 0, originalViewBox: null });
-  const gammaDragRef = useRef({ active: false, startX: 0, startGamma: 1 });
   const cursorDebounceTimerRef = useRef(null);
   const previewGammaDebounceRef = useRef(null);
   const cursorRequestSeqRef = useRef(0);
@@ -496,17 +495,6 @@ function DashboardMainPage() {
       return;
     }
 
-    if (gammaDragRef.current.active) {
-      const deltaX = event.clientX - gammaDragRef.current.startX;
-      const nextGamma = clamp(
-        gammaDragRef.current.startGamma + deltaX * 0.006,
-        PREVIEW_GAMMA_MIN,
-        PREVIEW_GAMMA_MAX,
-      );
-      setPreviewGamma(Number(nextGamma.toFixed(3)));
-      return;
-    }
-
     // Keep the telemetry panel in bottom-right by default and move it to the
     // top-right only when cursor gets close to the panel area.
     const shouldMoveOverlayTop = relativeX > 0.7 && relativeY > 0.68;
@@ -573,7 +561,6 @@ function DashboardMainPage() {
 
     cursorRequestSeqRef.current += 1;
     panStateRef.current.active = false;
-    gammaDragRef.current.active = false;
     setIsCursorOverlayTopRight(false);
     setCursorTelemetry((previous) => ({
       ...previous,
@@ -585,17 +572,6 @@ function DashboardMainPage() {
 
   const handlePreviewMouseDown = (event) => {
     if (!hasPreview || !frameWidth || !frameHeight) {
-      return;
-    }
-
-    // Adjust display gamma with right mouse button drag.
-    if (event.button === 2) {
-      event.preventDefault();
-      gammaDragRef.current = {
-        active: true,
-        startX: event.clientX,
-        startGamma: previewGamma,
-      };
       return;
     }
 
@@ -617,7 +593,6 @@ function DashboardMainPage() {
 
   const handlePreviewMouseUp = () => {
     panStateRef.current.active = false;
-    gammaDragRef.current.active = false;
   };
 
   const handlePreviewBackgroundClick = () => {
@@ -660,7 +635,10 @@ function DashboardMainPage() {
 
   const handleResetView = () => {
     setManualViewBox(null);
-    setTiltDeg(0);
+    setPreviewStretchMode('linear_zscale');
+    setPreviewColormap('gray');
+    setPreviewGamma(1);
+    setPreviewGammaApplied(1);
   };
 
   useEffect(() => {
@@ -684,9 +662,40 @@ function DashboardMainPage() {
           <Link className="history-button" to="/dashboard/history">History</Link>
         </div>
 
-        <section className="dashboard-grid">
+        <div className="dashboard-view-switcher" role="tablist" aria-label="Dashboard views">
+          <button
+            aria-selected={activeDashboardView === 'image'}
+            className={`dashboard-view-button ${activeDashboardView === 'image' ? 'dashboard-view-button-active' : ''}`}
+            onClick={() => setActiveDashboardView('image')}
+            role="tab"
+            type="button"
+          >
+            Overview
+          </button>
+          <button
+            aria-selected={activeDashboardView === 'candidates'}
+            className={`dashboard-view-button ${activeDashboardView === 'candidates' ? 'dashboard-view-button-active' : ''}`}
+            onClick={() => setActiveDashboardView('candidates')}
+            role="tab"
+            type="button"
+          >
+            Candidates
+          </button>
+          <button
+            aria-selected={activeDashboardView === 'summary'}
+            className={`dashboard-view-button ${activeDashboardView === 'summary' ? 'dashboard-view-button-active' : ''}`}
+            onClick={() => setActiveDashboardView('summary')}
+            role="tab"
+            type="button"
+          >
+            Summary
+          </button>
+        </div>
+
+        <section className={`dashboard-grid dashboard-grid-${activeDashboardView}`}>
+          {activeDashboardView !== 'summary' && (
           <article className="panel panel-large">
-            <h2>Sky Frame Preview</h2>
+            <h2>Frame analysis</h2>
             <div className="sky-preview-shell">
               {hasPreview && frameWidth && frameHeight ? (
                 <>
@@ -700,7 +709,6 @@ function DashboardMainPage() {
                     onMouseUp={handlePreviewMouseUp}
                     onWheel={handlePreviewWheel}
                     preserveAspectRatio="xMidYMid meet"
-                    style={{ transform: `rotate(${tiltDeg}deg)` }}
                     viewBox={activePreviewViewBox}
                   >
                     <image
@@ -777,18 +785,6 @@ function DashboardMainPage() {
                 >
                   Reset View
                 </button>
-                <label className="tilt-control" htmlFor="tiltRange">
-                  Tilt
-                  <input
-                    id="tiltRange"
-                    max="25"
-                    min="-25"
-                    onChange={(event) => setTiltDeg(Number(event.target.value))}
-                    type="range"
-                    value={tiltDeg}
-                  />
-                  <span>{tiltDeg} deg</span>
-                </label>
                 <label className="tilt-control" htmlFor="previewStretchMode">
                   Display stretch
                   <select
@@ -824,7 +820,6 @@ function DashboardMainPage() {
                   />
                 </label>
                 <span className="tilt-hint">Zoom: mouse wheel | Pan: middle-button drag</span>
-                <span className="tilt-hint">Gamma: right-button drag left/right over image</span>
               </div>
             )}
             <p className="run-status-text">Run status: {runStatus}</p>
@@ -835,20 +830,12 @@ function DashboardMainPage() {
             {previewError && <p>Preview error: {previewError}</p>}
             {actionError && <p>Action error: {actionError}</p>}
           </article>
+          )}
 
+          {(activeDashboardView === 'image' || activeDashboardView === 'candidates' || activeDashboardView === 'summary') && (
           <article className="panel panel-small">
             <h2>Detection analysis</h2>
             <p>ASTRiDE candidates: {streakCandidates}</p>
-
-            {candidateList.length > 0 && (
-              <button
-                className="candidate-action-button"
-                onClick={() => setSelectedCandidateId('')}
-                type="button"
-              >
-                Reset to Full Frame View
-              </button>
-            )}
 
             {candidateList.length === 0 && (
               <p>No debris candidates currently available for manual validation.</p>
@@ -876,29 +863,33 @@ function DashboardMainPage() {
                         <span className="candidate-coordinates">{candidateCoordinatesLabel}</span>
                       </button>
 
-                      <div className="candidate-actions-row">
-                        <button
-                          className="candidate-action-button"
-                          onClick={() => handleClassifyCandidate(candidate.candidate_id, 'confirmed')}
-                          type="button"
-                        >
-                          Confirm Debris
-                        </button>
-                        <button
-                          className="candidate-action-button candidate-action-secondary"
-                          onClick={() => handleClassifyCandidate(candidate.candidate_id, 'rejected')}
-                          type="button"
-                        >
-                          Reject
-                        </button>
-                      </div>
+                      {activeDashboardView !== 'summary' && (
+                        <div className="candidate-actions-row">
+                          <button
+                            className="candidate-action-button"
+                            onClick={() => handleClassifyCandidate(candidate.candidate_id, 'confirmed')}
+                            type="button"
+                          >
+                            Confirm Debris
+                          </button>
+                          <button
+                            className="candidate-action-button candidate-action-secondary"
+                            onClick={() => handleClassifyCandidate(candidate.candidate_id, 'rejected')}
+                            type="button"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
                     </li>
                   );
                 })}
               </ul>
             )}
           </article>
+          )}
 
+          {activeDashboardView !== 'candidates' && (
           <article className="panel panel-small">
             <h2>Astrometric properties</h2>
             <p>Gaia DR3 stars in FOV: {gaiaStars}</p>
@@ -912,6 +903,7 @@ function DashboardMainPage() {
               <label className="tilt-control" htmlFor="gaiaVisibleLimit">
                 Overlays visible ({gaiaVisibleLimit})
                 <input
+                  disabled={activeDashboardView === 'summary'}
                   id="gaiaVisibleLimit"
                   max={gaiaVisibleLimitMax}
                   min="20"
@@ -925,6 +917,7 @@ function DashboardMainPage() {
               <label className="tilt-control" htmlFor="gaiaNotabilityMag">
                 Notability (max G mag: {gaiaNotabilityMag.toFixed(1)})
                 <input
+                  disabled={activeDashboardView === 'summary'}
                   id="gaiaNotabilityMag"
                   max={Number.isFinite(gaiaMagLimit) ? gaiaMagLimit : 20}
                   min="6"
@@ -970,6 +963,7 @@ function DashboardMainPage() {
               </button>
             </div>
           </article>
+          )}
         </section>
       </div>
     </main>

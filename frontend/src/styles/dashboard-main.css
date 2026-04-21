@@ -9,6 +9,45 @@
   grid-template-columns: 2fr 1fr;
 }
 
+.dashboard-view-switcher {
+  display: inline-flex;
+  gap: 8px;
+  background: #0b1525;
+  border: 1px solid #2d3a4d;
+  border-radius: 10px;
+  padding: 6px;
+  margin: 4px 0 14px;
+}
+
+.dashboard-view-button {
+  background: transparent;
+  color: #9fb4ca;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+
+.dashboard-view-button:hover {
+  color: #d8e7f8;
+  border-color: #2f4259;
+}
+
+.dashboard-view-button-active {
+  color: #e8f4ff;
+  background: #112338;
+  border-color: #3a5878;
+}
+
+.dashboard-grid-candidates {
+  grid-template-columns: 1.2fr 1fr;
+}
+
+.dashboard-grid-summary {
+  grid-template-columns: 1fr 1fr;
+}
+
 .panel {
   background: var(--panel);
   border: 2px solid var(--border);
@@ -325,6 +364,12 @@
 
 @media (max-width: 920px) {
   .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dashboard-view-switcher {
+    width: 100%;
+    display: grid;
     grid-template-columns: 1fr;
   }
 
