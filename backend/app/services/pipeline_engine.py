@@ -79,7 +79,13 @@ class PipelineEngine:
         )
 
         try:
-            fits_summary = self._extract_fits_summary(fits_path)
+            run_record = self._run_store.get_run(run_id) or {}
+            original_filename = run_record.get("filename")
+
+            fits_summary = self._extract_fits_summary(
+                fits_path,
+                source_filename=original_filename,
+            )
             preview_summary = self._render_fits_preview(run_id, fits_path)
             gaia_summary = self._query_gaia_catalog(fits_summary, fits_path)
             streak_summary = self._detect_streaks(fits_path)
@@ -273,7 +279,27 @@ class PipelineEngine:
             "gamma": float(gamma),
         }
 
-    def _extract_fits_summary(self, fits_path: Path) -> dict[str, Any]:
+    @staticmethod
+    def _read_header_string(
+        header: Any,
+        keys: list[str],
+    ) -> str | None:
+        for key in keys:
+            raw_value = header.get(key)
+            if raw_value is None:
+                continue
+
+            parsed = str(raw_value).strip()
+            if parsed:
+                return parsed
+
+        return None
+
+    def _extract_fits_summary(
+        self,
+        fits_path: Path,
+        source_filename: str | None = None,
+    ) -> dict[str, Any]:
         try:
             from astropy.io import fits
             from astropy.wcs.utils import proj_plane_pixel_scales
@@ -289,6 +315,24 @@ class PipelineEngine:
             image_hdu = hdul[0]
             data = image_hdu.data
             header = image_hdu.header
+
+        telescope_name = self._read_header_string(
+            header,
+            ["TELESCOP", "OBSERVAT", "OBSERVATORY"],
+        )
+        instrument_name = self._read_header_string(
+            header,
+            ["INSTRUME", "DETECTOR", "DETNAM", "CAMERA", "SENSOR", "SENSORID"],
+        )
+
+        sensor_display_name = None
+        if telescope_name and instrument_name:
+            if telescope_name.lower() == instrument_name.lower():
+                sensor_display_name = telescope_name
+            else:
+                sensor_display_name = f"{telescope_name} ({instrument_name})"
+        else:
+            sensor_display_name = telescope_name or instrument_name
 
         shape = list(data.shape) if data is not None else []
 
@@ -313,6 +357,7 @@ class PipelineEngine:
 
         return {
             "file": str(fits_path),
+            "source_filename": source_filename or fits_path.name,
             "parsed": True,
             "shape": shape,
             "has_wcs": has_wcs,
@@ -320,6 +365,9 @@ class PipelineEngine:
             "center_dec_deg": center_dec,
             "fov_width_deg": fov_width_deg,
             "fov_height_deg": fov_height_deg,
+            "telescope_name": telescope_name,
+            "instrument_name": instrument_name,
+            "sensor_display_name": sensor_display_name,
         }
 
     def _query_gaia_catalog(

@@ -199,6 +199,7 @@ function DashboardMainPage() {
   const [previewGamma, setPreviewGamma] = useState(1);
   const [previewGammaApplied, setPreviewGammaApplied] = useState(1);
   const [activeDashboardView, setActiveDashboardView] = useState('image');
+  const [runSequence, setRunSequence] = useState([]);
   const [cursorTelemetry, setCursorTelemetry] = useState({
     visible: false,
     xPx: null,
@@ -215,39 +216,57 @@ function DashboardMainPage() {
   const cursorRequestSeqRef = useRef(0);
 
   useEffect(() => {
+    let isCancelled = false;
+
+    const loadRuns = async () => {
+      try {
+        const runsPayload = await getPipelineRuns();
+        if (isCancelled) {
+          return;
+        }
+
+        const runs = Array.isArray(runsPayload?.runs) ? runsPayload.runs : [];
+        setRunSequence(runs);
+
+        if (!runId && runs.length > 0) {
+          const latestRunIdFromStorage = localStorage.getItem('spotdebris_latest_run_id');
+          const fallbackRunId = latestRunIdFromStorage
+            && runs.some((run) => run.run_id === latestRunIdFromStorage)
+            ? latestRunIdFromStorage
+            : runs[0].run_id;
+
+          setRunId(fallbackRunId);
+          localStorage.setItem('spotdebris_latest_run_id', fallbackRunId);
+        }
+      } catch {
+        if (!isCancelled && !runId) {
+          setRunStatus('No run selected');
+        }
+      }
+    };
+
+    loadRuns();
+    const refreshIntervalId = window.setInterval(loadRuns, 15000);
+
+    return () => {
+      isCancelled = true;
+      window.clearInterval(refreshIntervalId);
+    };
+  }, [runId]);
+
+  useEffect(() => {
+    if (!runId) {
+      setRunStatus('No run selected');
+      setResult(null);
+      return;
+    }
+
     let timerId;
     let isCancelled = false;
 
-    const cleanup = () => {
-      isCancelled = true;
-      if (timerId) {
-        window.clearTimeout(timerId);
-      }
-    };
-
-    const resolveRunId = async () => {
-      const latestRunId = localStorage.getItem('spotdebris_latest_run_id');
-      if (latestRunId) {
-        return latestRunId;
-      }
-
+    const fetchRun = async () => {
       try {
-        const runsPayload = await getPipelineRuns();
-        const fallbackRunId = runsPayload?.runs?.[0]?.run_id;
-        if (fallbackRunId) {
-          localStorage.setItem('spotdebris_latest_run_id', fallbackRunId);
-          return fallbackRunId;
-        }
-      } catch {
-        // Handled by caller with generic run fetch error.
-      }
-
-      return '';
-    };
-
-    const fetchRun = async (targetRunId) => {
-      try {
-        const run = await getPipelineRun(targetRunId);
+        const run = await getPipelineRun(runId);
         if (isCancelled) {
           return;
         }
@@ -258,7 +277,7 @@ function DashboardMainPage() {
         setActionError('');
 
         if (run.status === 'completed' || run.status === 'failed') {
-          const runResult = await getPipelineResult(targetRunId);
+          const runResult = await getPipelineResult(runId);
           if (isCancelled) {
             return;
           }
@@ -266,34 +285,23 @@ function DashboardMainPage() {
           return;
         }
 
-        timerId = window.setTimeout(() => fetchRun(targetRunId), 2000);
+        timerId = window.setTimeout(fetchRun, 2000);
       } catch {
-        if (isCancelled) {
-          return;
+        if (!isCancelled) {
+          setRunError('Failed to fetch run details from backend.');
         }
-        setRunError('Failed to fetch run details from backend.');
       }
     };
 
-    const startRunTracking = async () => {
-      const resolvedRunId = await resolveRunId();
-      if (isCancelled) {
-        return;
-      }
+    fetchRun();
 
-      if (!resolvedRunId) {
-        setRunStatus('No run selected');
-        return;
+    return () => {
+      isCancelled = true;
+      if (timerId) {
+        window.clearTimeout(timerId);
       }
-
-      setRunId(resolvedRunId);
-      fetchRun(resolvedRunId);
     };
-
-    startRunTracking();
-
-    return cleanup;
-  }, []);
+  }, [runId]);
 
   useEffect(() => {
     if (!selectedCandidateId) {
@@ -436,6 +444,16 @@ function DashboardMainPage() {
   const selectedGaiaStar = gaiaOverlayStars.find((star) => star.star_id === selectedGaiaStarId) || null;
   const isProcessing = runStatus === 'running' || runStatus === 'queued';
   const hasPreview = runStatus === 'completed' && runId;
+  const runSequenceChronological = [...runSequence].reverse();
+  const activeRunSequenceIndex = runSequenceChronological.findIndex(
+    (run) => run.run_id === runId,
+  );
+  const canGoToPreviousSequence = activeRunSequenceIndex > 0;
+  const canGoToNextSequence = (
+    activeRunSequenceIndex >= 0
+    && activeRunSequenceIndex < runSequenceChronological.length - 1
+  );
+  const hasRunSequenceNavigation = runSequenceChronological.length > 1;
   const previewUrl = hasPreview
     ? getPipelinePreviewUrl(runId, previewStretchMode, previewColormap, previewGammaApplied)
     : '';
@@ -445,6 +463,21 @@ function DashboardMainPage() {
   const activePreviewViewBox = manualViewBox || basePreviewViewBox;
   const fovWidthDeg = result?.fits?.fov_width_deg;
   const fovHeightDeg = result?.fits?.fov_height_deg;
+  const storedFitsBasename = typeof result?.fits?.file === 'string'
+    ? result.fits.file.split(/[\\/]/).pop()
+    : null;
+  const normalizedStoredFitsFilename = typeof storedFitsBasename === 'string'
+    ? (storedFitsBasename.match(/^run-[a-f0-9]{12}_(.+)$/i)?.[1] || storedFitsBasename)
+    : null;
+  const loadedFitsFilename = result?.fits?.source_filename
+    || normalizedStoredFitsFilename;
+  const sensorDisplayName = result?.fits?.sensor_display_name;
+  const shouldShowFitsSensorSummary = runStatus === 'completed' && Boolean(result?.gaia_dr3);
+  const fitsSensorSummary = loadedFitsFilename
+    ? (sensorDisplayName
+      ? `${loadedFitsFilename} was captured with ${sensorDisplayName}.`
+      : `${loadedFitsFilename} has no telescope/sensor name.`)
+    : 'FITS source metadata unavailable.';
   const fovLabel = Number.isFinite(fovWidthDeg) && Number.isFinite(fovHeightDeg)
     ? `${fovWidthDeg.toFixed(3)} x ${fovHeightDeg.toFixed(3)} deg`
     : 'FOV metadata unavailable';
@@ -641,6 +674,24 @@ function DashboardMainPage() {
     setPreviewGammaApplied(1);
   };
 
+  const handleSequenceNavigation = (step) => {
+    if (activeRunSequenceIndex < 0) {
+      return;
+    }
+
+    const targetIndex = activeRunSequenceIndex + step;
+    if (targetIndex < 0 || targetIndex >= runSequenceChronological.length) {
+      return;
+    }
+
+    const targetRunId = runSequenceChronological[targetIndex].run_id;
+    setRunId(targetRunId);
+    localStorage.setItem('spotdebris_latest_run_id', targetRunId);
+    setSelectedCandidateId('');
+    setSelectedGaiaStarId('');
+    setManualViewBox(null);
+  };
+
   useEffect(() => {
     if (!hasPreview) {
       return;
@@ -696,6 +747,32 @@ function DashboardMainPage() {
           {activeDashboardView !== 'summary' && (
           <article className="panel panel-large">
             <h2>Frame analysis</h2>
+            {hasRunSequenceNavigation && (
+              <div className="candidate-actions-row">
+                <button
+                  className="candidate-action-button candidate-action-secondary"
+                  disabled={!canGoToPreviousSequence}
+                  onClick={() => handleSequenceNavigation(-1)}
+                  type="button"
+                >
+                  Previous Image
+                </button>
+                <button
+                  className="candidate-action-button candidate-action-secondary"
+                  disabled={!canGoToNextSequence}
+                  onClick={() => handleSequenceNavigation(1)}
+                  type="button"
+                >
+                  Next Image
+                </button>
+                <span className="tilt-hint">
+                  Sequence: {activeRunSequenceIndex >= 0 ? activeRunSequenceIndex + 1 : '-'} /
+                  {' '}
+                  {runSequenceChronological.length || '-'}
+                </span>
+              </div>
+            )}
+            {shouldShowFitsSensorSummary && <p>{fitsSensorSummary}</p>}
             <div className="sky-preview-shell">
               {hasPreview && frameWidth && frameHeight ? (
                 <>

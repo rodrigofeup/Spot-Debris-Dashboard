@@ -25,6 +25,11 @@ export async function getPipelineRuns() {
   return response.data;
 }
 
+export async function clearPipelineRuns() {
+  const response = await apiClient.delete('/api/v1/runs');
+  return response.data;
+}
+
 export async function getPipelineRun(runId) {
   const response = await apiClient.get(`/api/v1/runs/${runId}`);
   return response.data;

@@ -78,6 +78,16 @@ def list_pipeline_runs() -> dict[str, list[dict[str, Any]]]:
     return {"runs": runs}
 
 
+@router.delete("/runs")
+def clear_pipeline_runs() -> dict[str, Any]:
+    """Clear all stored runs and generated files from previous batches."""
+    cleanup_summary = run_store.clear_all_runs()
+    return {
+        "message": "All previous runs were cleared.",
+        **cleanup_summary,
+    }
+
+
 @router.get("/runs/{run_id}")
 def get_pipeline_run(run_id: str) -> dict[str, Any]:
     """Get status metadata for a single run."""

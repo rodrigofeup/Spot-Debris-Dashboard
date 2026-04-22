@@ -65,6 +65,20 @@ class RunStore:
                 return updated
         return None
 
+    def clear_all_runs(self) -> dict[str, int]:
+        runs = self._read_runs_index()
+        cleared_runs = len(runs)
+        self._write_runs_index([])
+
+        deleted_upload_files = self._delete_files_in_directory(self._uploads_dir)
+        deleted_preview_files = self._delete_files_in_directory(self._previews_dir)
+
+        return {
+            "cleared_runs": cleared_runs,
+            "deleted_upload_files": deleted_upload_files,
+            "deleted_preview_files": deleted_preview_files,
+        }
+
     def _read_runs_index(self) -> list[dict[str, Any]]:
         with self._lock:
             content = self._runs_index_path.read_text(encoding="utf-8")
@@ -76,3 +90,12 @@ class RunStore:
                 json.dumps(runs, indent=2, ensure_ascii=True),
                 encoding="utf-8",
             )
+
+    @staticmethod
+    def _delete_files_in_directory(directory: Path) -> int:
+        deleted_count = 0
+        for child in directory.iterdir():
+            if child.is_file():
+                child.unlink(missing_ok=True)
+                deleted_count += 1
+        return deleted_count

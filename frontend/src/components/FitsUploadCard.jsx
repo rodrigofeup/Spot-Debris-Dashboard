@@ -2,7 +2,7 @@ import PropTypes from 'prop-types';
 import { useRef } from 'react';
 
 function FitsUploadCard({
-  onFileSelected,
+  onFilesSelected,
   isLoading,
   errorMessage,
   selectedFileName,
@@ -14,10 +14,13 @@ function FitsUploadCard({
   };
 
   const handleInputChange = (event) => {
-    const [file] = event.target.files || [];
-    if (file) {
-      onFileSelected(file);
+    const selectedFiles = Array.from(event.target.files || []);
+    if (selectedFiles.length > 0) {
+      onFilesSelected(selectedFiles);
     }
+
+    // Allow selecting the same file(s) again in a later upload action.
+    event.target.value = '';
   };
 
   return (
@@ -38,6 +41,7 @@ function FitsUploadCard({
         ref={inputRef}
         type="file"
         accept=".fits"
+        multiple
         onChange={handleInputChange}
         className="hidden-file-input"
       />
@@ -64,7 +68,7 @@ function FitsUploadCard({
 }
 
 FitsUploadCard.propTypes = {
-  onFileSelected: PropTypes.func.isRequired,
+  onFilesSelected: PropTypes.func.isRequired,
   isLoading: PropTypes.bool.isRequired,
   errorMessage: PropTypes.string,
   selectedFileName: PropTypes.string,

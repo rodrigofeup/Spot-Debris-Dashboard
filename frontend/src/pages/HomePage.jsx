@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 
 import FitsUploadCard from '../components/FitsUploadCard';
 import appLogo from '../assets/spotdebris-logo.svg';
-import { uploadFitsFile } from '../services/api';
+import { clearPipelineRuns, uploadFitsFile } from '../services/api';
 import '../styles/home.css';
 
 function isFitsExtension(filename) {
@@ -16,23 +16,47 @@ function HomePage() {
   const [selectedFileName, setSelectedFileName] = useState('');
   const navigate = useNavigate();
 
-  const handleFileSelection = async (file) => {
+  const handleFileSelection = async (files) => {
     setErrorMessage('');
 
-    if (!isFitsExtension(file.name)) {
+    if (!Array.isArray(files) || files.length === 0) {
       setSelectedFileName('');
-      setErrorMessage('Invalid file type. Please upload a .fits file.');
+      setErrorMessage('Please select at least one .fits file.');
       return;
     }
 
+    const invalidFiles = files.filter((file) => !isFitsExtension(file.name));
+    if (invalidFiles.length > 0) {
+      setSelectedFileName('');
+      setErrorMessage('Invalid file type detected. Please upload only .fits files.');
+      return;
+    }
+
+    const selectionLabel = files.length === 1
+      ? files[0].name
+      : `${files.length} files selected`;
+
     try {
-      setSelectedFileName(file.name);
+      setSelectedFileName(selectionLabel);
       setIsLoading(true);
-      const result = await uploadFitsFile(file);
-      if (result.run_id) {
-        localStorage.setItem('spotdebris_latest_run_id', result.run_id);
+
+      await clearPipelineRuns();
+      localStorage.removeItem('spotdebris_latest_run_id');
+
+      let firstRunId = null;
+      for (const file of files) {
+        // eslint-disable-next-line no-await-in-loop
+        const result = await uploadFitsFile(file);
+        if (!firstRunId && result?.run_id) {
+          firstRunId = result.run_id;
+        }
       }
-      navigate(result.redirect_to || '/dashboard/main');
+
+      if (firstRunId) {
+        localStorage.setItem('spotdebris_latest_run_id', firstRunId);
+      }
+
+      navigate('/dashboard/main');
     } catch (error) {
       setErrorMessage(
         error?.response?.data?.detail
@@ -55,7 +79,7 @@ function HomePage() {
         </div>
 
         <FitsUploadCard
-          onFileSelected={handleFileSelection}
+          onFilesSelected={handleFileSelection}
           isLoading={isLoading}
           errorMessage={errorMessage}
           selectedFileName={selectedFileName}
