@@ -319,6 +319,69 @@ def get_cursor_sky_coordinates(
         ) from error
 
 
+@router.get("/runs/{run_id}/gaia-stars")
+def get_gaia_stars_for_viewport(
+    run_id: str,
+    magnitude_limit_g: float = Query(15.5),
+    x_px: float | None = Query(None),
+    y_px: float | None = Query(None),
+    width_px: float | None = Query(None),
+    height_px: float | None = Query(None),
+) -> dict[str, Any]:
+    """Query Gaia DR3 for the current preview viewport using FOV and magnitude limit."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found.",
+        )
+
+    if run.get("status") != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Gaia viewport query is available only for completed runs.",
+        )
+
+    stored_path = run.get("stored_path")
+    if not stored_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Stored FITS path is unavailable for this run.",
+        )
+
+    fits_path = Path(stored_path)
+    if not fits_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored FITS file not found on server.",
+        )
+
+    fits_result = (run.get("result") or {}).get("fits") or {}
+    shape = fits_result.get("shape") or []
+    if len(shape) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="FITS shape is unavailable for viewport Gaia query.",
+        )
+
+    frame_width = float(shape[-1])
+    frame_height = float(shape[-2])
+    viewport_x_px = 0.0 if x_px is None else x_px
+    viewport_y_px = 0.0 if y_px is None else y_px
+    viewport_width_px = frame_width if width_px is None else width_px
+    viewport_height_px = frame_height if height_px is None else height_px
+
+    gaia_summary = pipeline_engine.query_gaia_stars_for_viewport(
+        fits_path=fits_path,
+        viewport_x_px=viewport_x_px,
+        viewport_y_px=viewport_y_px,
+        viewport_width_px=viewport_width_px,
+        viewport_height_px=viewport_height_px,
+        magnitude_limit_g=magnitude_limit_g,
+    )
+    return gaia_summary
+
+
 @router.patch("/runs/{run_id}/candidates/{candidate_id}")
 def classify_pipeline_candidate(
     run_id: str,

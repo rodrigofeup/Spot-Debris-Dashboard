@@ -50,6 +50,14 @@ export async function getCursorSkyCoordinates(runId, xPx, yPx) {
   return response.data;
 }
 
+export async function getGaiaStarsForViewport(runId, params) {
+  const response = await apiClient.get(`/api/v1/runs/${runId}/gaia-stars`, {
+    params,
+    timeout: 30000,
+  });
+  return response.data;
+}
+
 export async function updateCandidateClassification(runId, candidateId, classification) {
   const response = await apiClient.patch(
     `/api/v1/runs/${runId}/candidates/${candidateId}`,
