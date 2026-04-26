@@ -4,7 +4,6 @@ import { Link } from 'react-router-dom';
 import appLogo from '../assets/spotdebris-logo.svg';
 import {
   downloadRunReport,
-  getGaiaStarsForViewport,
   getCursorSkyCoordinates,
   getPipelinePreviewUrl,
   getPipelineResult,
@@ -16,7 +15,6 @@ import '../styles/dashboard-main.css';
 
 const ZOOM_PADDING_FACTOR = 0.7;
 const CURSOR_LOOKUP_DEBOUNCE_MS = 180;
-const GAIA_QUERY_DEBOUNCE_MS = 550;
 const GAIA_QUERY_MAG_MIN = 6.0;
 const GAIA_RENDER_STAR_LIMIT = 1200;
 const PREVIEW_GAMMA_MIN = 0.2;
@@ -82,6 +80,50 @@ function parseViewBox(viewBoxValue, frameWidth, frameHeight) {
   };
 }
 
+function matchViewBoxToAspect(viewBox, viewportAspect, frameWidth, frameHeight) {
+  if (
+    !viewBox
+    || !Number.isFinite(viewBox.width)
+    || !Number.isFinite(viewBox.height)
+    || viewBox.width <= 0
+    || viewBox.height <= 0
+    || !Number.isFinite(viewportAspect)
+    || viewportAspect <= 0
+    || !Number.isFinite(frameWidth)
+    || !Number.isFinite(frameHeight)
+    || frameWidth <= 0
+    || frameHeight <= 0
+  ) {
+    return viewBox;
+  }
+
+  const currentAspect = viewBox.width / viewBox.height;
+  if (Math.abs(currentAspect - viewportAspect) < 1e-6) {
+    return viewBox;
+  }
+
+  let nextWidth = viewBox.width;
+  let nextHeight = viewBox.height;
+
+  if (currentAspect < viewportAspect) {
+    nextWidth = Math.min(frameWidth, viewBox.height * viewportAspect);
+  } else {
+    nextHeight = Math.min(frameHeight, viewBox.width / viewportAspect);
+  }
+
+  const centerX = viewBox.x + (viewBox.width / 2);
+  const centerY = viewBox.y + (viewBox.height / 2);
+  const nextX = clamp(centerX - (nextWidth / 2), 0, Math.max(0, frameWidth - nextWidth));
+  const nextY = clamp(centerY - (nextHeight / 2), 0, Math.max(0, frameHeight - nextHeight));
+
+  return {
+    x: nextX,
+    y: nextY,
+    width: nextWidth,
+    height: nextHeight,
+  };
+}
+
 function formatRaDegToHms(raDeg) {
   if (!Number.isFinite(raDeg)) {
     return '-';
@@ -127,6 +169,41 @@ function formatDecDegToDms(decDeg) {
   return `${sign}${String(degrees).padStart(2, '0')}d ${String(minutes).padStart(2, '0')}m ${seconds.toFixed(2).padStart(5, '0')}s`;
 }
 
+function getViewportGaiaStars(stars, viewBox, maxMagnitude, maxRenderCount) {
+  if (!Array.isArray(stars) || stars.length === 0) {
+    return [];
+  }
+
+  const filtered = stars.filter((star) => {
+    if (!Number.isFinite(star?.x_px) || !Number.isFinite(star?.y_px)) {
+      return false;
+    }
+
+    if (
+      star.x_px < viewBox.x
+      || star.x_px > (viewBox.x + viewBox.width)
+      || star.y_px < viewBox.y
+      || star.y_px > (viewBox.y + viewBox.height)
+    ) {
+      return false;
+    }
+
+    if (Number.isFinite(star?.g_mag)) {
+      return star.g_mag <= maxMagnitude;
+    }
+
+    return true;
+  });
+
+  filtered.sort((starA, starB) => {
+    const magA = Number.isFinite(starA?.g_mag) ? starA.g_mag : Number.POSITIVE_INFINITY;
+    const magB = Number.isFinite(starB?.g_mag) ? starB.g_mag : Number.POSITIVE_INFINITY;
+    return magA - magB;
+  });
+
+  return filtered.slice(0, maxRenderCount);
+}
+
 function DashboardMainPage() {
   const [runId, setRunId] = useState('');
   const [runStatus, setRunStatus] = useState('No run selected');
@@ -137,12 +214,7 @@ function DashboardMainPage() {
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [selectedGaiaStarId, setSelectedGaiaStarId] = useState('');
   const [gaiaMagnitudeLimit, setGaiaMagnitudeLimit] = useState(15.5);
-  const [gaiaViewportStars, setGaiaViewportStars] = useState([]);
-  const [gaiaViewportSummary, setGaiaViewportSummary] = useState(null);
-  const [gaiaViewportWarnings, setGaiaViewportWarnings] = useState([]);
-  const [gaiaViewportError, setGaiaViewportError] = useState('');
-  const [gaiaViewportLoading, setGaiaViewportLoading] = useState(false);
-  const [gaiaViewportQueryFailed, setGaiaViewportQueryFailed] = useState(false);
+  const [gaiaCacheRevision, setGaiaCacheRevision] = useState(0);
   const [reportExportState, setReportExportState] = useState('idle');
   const [manualViewBox, setManualViewBox] = useState(null);
   const [previewStretchMode, setPreviewStretchMode] = useState('linear_zscale');
@@ -169,10 +241,24 @@ function DashboardMainPage() {
     originalViewBox: null,
   });
   const cursorDebounceTimerRef = useRef(null);
-  const gaiaQueryDebounceRef = useRef(null);
   const cursorRequestSeqRef = useRef(0);
-  const gaiaQuerySeqRef = useRef(0);
-  const gaiaViewportCacheRef = useRef(new Map());
+  const gaiaRunCacheRef = useRef(new Map());
+  const previewSvgRef = useRef(null);
+  const [previewViewportAspect, setPreviewViewportAspect] = useState(null);
+
+  const cacheGaiaStarsForRun = (candidateRunId, starsPayload) => {
+    if (!candidateRunId || !Array.isArray(starsPayload)) {
+      return;
+    }
+
+    const previousStars = gaiaRunCacheRef.current.get(candidateRunId);
+    if (previousStars && previousStars.length === starsPayload.length) {
+      return;
+    }
+
+    gaiaRunCacheRef.current.set(candidateRunId, starsPayload);
+    setGaiaCacheRevision((previous) => previous + 1);
+  };
 
   useEffect(() => {
     let isCancelled = false;
@@ -186,6 +272,13 @@ function DashboardMainPage() {
 
         const runs = Array.isArray(runsPayload?.runs) ? runsPayload.runs : [];
         setRunSequence(runs);
+
+        runs.forEach((run) => {
+          const cachedStars = run?.result?.gaia_dr3?.stars_overlay;
+          if (Array.isArray(cachedStars) && cachedStars.length > 0) {
+            cacheGaiaStarsForRun(run.run_id, cachedStars);
+          }
+        });
 
         if (!runId && runs.length > 0) {
           const latestRunIdFromStorage = localStorage.getItem('spotdebris_latest_run_id');
@@ -241,6 +334,11 @@ function DashboardMainPage() {
             return;
           }
           setResult(runResult.result);
+
+          const completedRunStars = runResult?.result?.gaia_dr3?.stars_overlay;
+          if (Array.isArray(completedRunStars) && completedRunStars.length > 0) {
+            cacheGaiaStarsForRun(runId, completedRunStars);
+          }
           return;
         }
 
@@ -279,13 +377,12 @@ function DashboardMainPage() {
 
   useEffect(() => {
     setSelectedGaiaStarId('');
-  }, [runId, gaiaViewportSummary?.stars_overlay_count]);
+  }, [runId, gaiaCacheRevision]);
 
   useEffect(() => {
     setPreviewStretchMode('linear_zscale');
     setPreviewColormap('gray');
     setPreviewGamma(1);
-    gaiaViewportCacheRef.current.clear();
   }, [runId]);
 
   useEffect(() => {
@@ -368,23 +465,50 @@ function DashboardMainPage() {
   const gaiaRawStars = result?.gaia_dr3?.stars_count_raw ?? '-';
   const gaiaMagLimit = result?.gaia_dr3?.magnitude_limit_g ?? '-';
   const gaiaRowLimit = result?.gaia_dr3?.row_limit ?? '-';
-  const gaiaFallbackStars = Array.isArray(result?.gaia_dr3?.stars_overlay)
-    ? result.gaia_dr3.stars_overlay
-    : [];
-  const gaiaOverlayStars = gaiaViewportQueryFailed ? gaiaFallbackStars : gaiaViewportStars;
   const frameShape = result?.fits?.shape ?? [];
   const frameWidth = frameShape.length >= 2 ? frameShape[1] : null;
   const frameHeight = frameShape.length >= 2 ? frameShape[0] : null;
-  const gaiaVisibleStars = useMemo(() => {
-    const sortedStars = [...gaiaOverlayStars].sort((starA, starB) => {
-      const magA = Number.isFinite(starA?.g_mag) ? starA.g_mag : Number.POSITIVE_INFINITY;
-      const magB = Number.isFinite(starB?.g_mag) ? starB.g_mag : Number.POSITIVE_INFINITY;
-      return magA - magB;
-    });
+  const basePreviewViewBox = (frameWidth && frameHeight)
+    ? buildFocusedViewBox(selectedCandidate, frameWidth, frameHeight)
+    : '';
+  const activePreviewViewBox = manualViewBox || basePreviewViewBox;
+  const baseRunStars = gaiaRunCacheRef.current.get(runId)
+    || (Array.isArray(result?.gaia_dr3?.stars_overlay) ? result.gaia_dr3.stars_overlay : []);
+  const activePreviewViewBoxParsedRaw = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+  const effectivePreviewViewBoxParsed = useMemo(() => {
+    const fallbackAspect = Number.isFinite(frameWidth) && Number.isFinite(frameHeight) && frameHeight > 0
+      ? (frameWidth / frameHeight)
+      : null;
+    const targetAspect = previewViewportAspect || fallbackAspect;
 
-    return sortedStars.slice(0, GAIA_RENDER_STAR_LIMIT);
-  }, [gaiaOverlayStars]);
-  const selectedGaiaStar = gaiaOverlayStars.find((star) => star.star_id === selectedGaiaStarId) || null;
+    return matchViewBoxToAspect(
+      activePreviewViewBoxParsedRaw,
+      targetAspect,
+      frameWidth,
+      frameHeight,
+    );
+  }, [activePreviewViewBoxParsedRaw, previewViewportAspect, frameWidth, frameHeight]);
+  const effectivePreviewViewBox = `${effectivePreviewViewBoxParsed.x} ${effectivePreviewViewBoxParsed.y} ${effectivePreviewViewBoxParsed.width} ${effectivePreviewViewBoxParsed.height}`;
+  const gaiaVisibleStars = useMemo(() => {
+    if (!Number.isFinite(frameWidth) || !Number.isFinite(frameHeight)) {
+      return [];
+    }
+
+    return getViewportGaiaStars(
+      baseRunStars,
+      effectivePreviewViewBoxParsed,
+      gaiaMagnitudeLimit,
+      GAIA_RENDER_STAR_LIMIT,
+    );
+  }, [
+    baseRunStars,
+    effectivePreviewViewBoxParsed,
+    frameWidth,
+    frameHeight,
+    gaiaMagnitudeLimit,
+    gaiaCacheRevision,
+  ]);
+  const selectedGaiaStar = baseRunStars.find((star) => star.star_id === selectedGaiaStarId) || null;
   const isProcessing = runStatus === 'running' || runStatus === 'queued';
   const hasPreview = runStatus === 'completed' && runId;
   const runSequenceChronological = [...runSequence].reverse();
@@ -404,11 +528,6 @@ function DashboardMainPage() {
     ? (1 / previewGamma)
     : 1;
   const previewGammaFilterId = 'previewGammaFilter';
-  const basePreviewViewBox = (frameWidth && frameHeight)
-    ? buildFocusedViewBox(selectedCandidate, frameWidth, frameHeight)
-    : '';
-  const activePreviewViewBox = manualViewBox || basePreviewViewBox;
-  const activePreviewViewBoxParsed = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
   const fovWidthDeg = result?.fits?.fov_width_deg;
   const fovHeightDeg = result?.fits?.fov_height_deg;
   const storedFitsBasename = typeof result?.fits?.file === 'string'
@@ -429,16 +548,16 @@ function DashboardMainPage() {
   const viewBoxDerivedFovWidthDeg = (
     Number.isFinite(fovWidthDeg)
     && Number.isFinite(frameWidth)
-    && Number.isFinite(activePreviewViewBoxParsed.width)
+    && Number.isFinite(effectivePreviewViewBoxParsed.width)
   )
-    ? (fovWidthDeg * (activePreviewViewBoxParsed.width / frameWidth))
+    ? (fovWidthDeg * (effectivePreviewViewBoxParsed.width / frameWidth))
     : null;
   const viewBoxDerivedFovHeightDeg = (
     Number.isFinite(fovHeightDeg)
     && Number.isFinite(frameHeight)
-    && Number.isFinite(activePreviewViewBoxParsed.height)
+    && Number.isFinite(effectivePreviewViewBoxParsed.height)
   )
-    ? (fovHeightDeg * (activePreviewViewBoxParsed.height / frameHeight))
+    ? (fovHeightDeg * (effectivePreviewViewBoxParsed.height / frameHeight))
     : null;
   const raLabel = Number.isFinite(cursorTelemetry.raDeg)
     ? formatRaDegToHms(cursorTelemetry.raDeg)
@@ -452,131 +571,47 @@ function DashboardMainPage() {
   const selectedGaiaDecLabel = Number.isFinite(selectedGaiaStar?.dec_deg)
     ? formatDecDegToDms(selectedGaiaStar.dec_deg)
     : '--';
-  const gaiaViewportFovWidthDeg = gaiaViewportSummary?.viewport?.fov_width_deg;
-  const gaiaViewportFovHeightDeg = gaiaViewportSummary?.viewport?.fov_height_deg;
   const liveViewportFovLabel = Number.isFinite(viewBoxDerivedFovWidthDeg)
     && Number.isFinite(viewBoxDerivedFovHeightDeg)
     ? `${viewBoxDerivedFovWidthDeg.toFixed(3)} x ${viewBoxDerivedFovHeightDeg.toFixed(3)} deg`
     : 'FOV unavailable';
-  const queriedViewportFovLabel = Number.isFinite(gaiaViewportFovWidthDeg)
-    && Number.isFinite(gaiaViewportFovHeightDeg)
-    ? `${gaiaViewportFovWidthDeg.toFixed(3)} x ${gaiaViewportFovHeightDeg.toFixed(3)} deg`
-    : null;
-  const gaiaViewportFovLabel = queriedViewportFovLabel || liveViewportFovLabel;
+  const gaiaViewportFovLabel = liveViewportFovLabel;
   const fovLabel = liveViewportFovLabel;
   const pipelineGaiaWarnings = Array.isArray(result?.gaia_dr3?.warnings)
     ? result.gaia_dr3.warnings
     : [];
-  const gaiaWarningsCombined = Array.from(
-    new Set([...pipelineGaiaWarnings, ...gaiaViewportWarnings]),
-  );
 
   useEffect(() => {
-    if (!runId || !hasPreview || !frameWidth || !frameHeight) {
-      setGaiaViewportStars([]);
-      setGaiaViewportSummary(null);
-      setGaiaViewportWarnings([]);
-      setGaiaViewportError('');
-      setGaiaViewportLoading(false);
-      setGaiaViewportQueryFailed(false);
-      return;
+    if (!hasPreview) {
+      return undefined;
     }
 
-    // Avoid expensive Gaia requests while panning. A new request is triggered
-    // when panning ends because isPanningPreview is in dependency list.
-    if (isPanningPreview) {
-      return;
-    }
-
-    if (gaiaQueryDebounceRef.current) {
-      window.clearTimeout(gaiaQueryDebounceRef.current);
-    }
-
-    gaiaQueryDebounceRef.current = window.setTimeout(async () => {
-      const requestSequence = gaiaQuerySeqRef.current + 1;
-      gaiaQuerySeqRef.current = requestSequence;
-      setGaiaViewportLoading(true);
-      setGaiaViewportError('');
-      setGaiaViewportQueryFailed(false);
-
-      const viewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
-      const quantizedX = Math.round(viewBox.x / 20) * 20;
-      const quantizedY = Math.round(viewBox.y / 20) * 20;
-      const quantizedWidth = Math.round(viewBox.width / 20) * 20;
-      const quantizedHeight = Math.round(viewBox.height / 20) * 20;
-      const cacheKey = [
-        runId,
-        gaiaMagnitudeLimit.toFixed(1),
-        quantizedX,
-        quantizedY,
-        quantizedWidth,
-        quantizedHeight,
-      ].join('|');
-
-      const cachedPayload = gaiaViewportCacheRef.current.get(cacheKey);
-      if (cachedPayload) {
-        const cachedStars = Array.isArray(cachedPayload?.stars_overlay) ? cachedPayload.stars_overlay : [];
-        const cachedWarnings = Array.isArray(cachedPayload?.warnings) ? cachedPayload.warnings : [];
-        setGaiaViewportStars(cachedStars);
-        setGaiaViewportSummary(cachedPayload);
-        setGaiaViewportWarnings(cachedWarnings);
-        setGaiaViewportError('');
-        setGaiaViewportLoading(false);
+    const updateViewportAspect = () => {
+      const svg = previewSvgRef.current;
+      if (!svg) {
         return;
       }
 
-      try {
-        const payload = await getGaiaStarsForViewport(runId, {
-          magnitude_limit_g: gaiaMagnitudeLimit,
-          x_px: viewBox.x,
-          y_px: viewBox.y,
-          width_px: viewBox.width,
-          height_px: viewBox.height,
-        });
-
-        if (gaiaQuerySeqRef.current !== requestSequence) {
-          return;
-        }
-
-        const stars = Array.isArray(payload?.stars_overlay) ? payload.stars_overlay : [];
-        const warnings = Array.isArray(payload?.warnings) ? payload.warnings : [];
-        gaiaViewportCacheRef.current.set(cacheKey, payload || {});
-        setGaiaViewportStars(stars);
-        setGaiaViewportSummary(payload || null);
-        setGaiaViewportWarnings(warnings);
-        setGaiaViewportError('');
-        setGaiaViewportQueryFailed(false);
-      } catch {
-        if (gaiaQuerySeqRef.current !== requestSequence) {
-          return;
-        }
-
-        setGaiaViewportStars(gaiaFallbackStars);
-        setGaiaViewportSummary(null);
-        setGaiaViewportWarnings([]);
-        setGaiaViewportError('Failed to refresh Gaia stars for current viewport.');
-        setGaiaViewportQueryFailed(true);
-      } finally {
-        if (gaiaQuerySeqRef.current === requestSequence) {
-          setGaiaViewportLoading(false);
-        }
-      }
-    }, GAIA_QUERY_DEBOUNCE_MS);
-
-    return () => {
-      if (gaiaQueryDebounceRef.current) {
-        window.clearTimeout(gaiaQueryDebounceRef.current);
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPreviewViewportAspect(rect.width / rect.height);
       }
     };
-  }, [
-    runId,
-    hasPreview,
-    frameWidth,
-    frameHeight,
-    activePreviewViewBox,
-    gaiaMagnitudeLimit,
-    isPanningPreview,
-  ]);
+
+    updateViewportAspect();
+
+    const resizeObserver = new ResizeObserver(() => {
+      updateViewportAspect();
+    });
+
+    if (previewSvgRef.current) {
+      resizeObserver.observe(previewSvgRef.current);
+    }
+
+    return () => {
+      resizeObserver.disconnect();
+    };
+  }, [hasPreview, runId]);
 
   useEffect(() => {
     setManualViewBox(null);
@@ -629,7 +664,7 @@ function DashboardMainPage() {
     const shouldMoveOverlayTop = relativeX > 0.7 && relativeY > 0.68;
     setIsCursorOverlayTopRight(shouldMoveOverlayTop);
 
-    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+    const activeViewBox = effectivePreviewViewBoxParsed;
     const xPx = activeViewBox.x + relativeX * activeViewBox.width;
     const yPx = activeViewBox.y + relativeY * activeViewBox.height;
 
@@ -713,7 +748,7 @@ function DashboardMainPage() {
 
     event.preventDefault();
 
-    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+    const activeViewBox = effectivePreviewViewBoxParsed;
     panStateRef.current = {
       active: false,
       pending: true,
@@ -749,7 +784,7 @@ function DashboardMainPage() {
       return;
     }
 
-    const activeViewBox = parseViewBox(activePreviewViewBox, frameWidth, frameHeight);
+    const activeViewBox = effectivePreviewViewBoxParsed;
     const relativeX = clamp((event.clientX - rect.left) / rect.width, 0, 1);
     const relativeY = clamp((event.clientY - rect.top) / rect.height, 0, 1);
     const zoomFactor = event.deltaY > 0 ? 1.12 : 0.88;
@@ -904,7 +939,8 @@ function DashboardMainPage() {
                     onMouseUp={handlePreviewMouseUp}
                     onWheel={handlePreviewWheel}
                     preserveAspectRatio="xMidYMid meet"
-                    viewBox={activePreviewViewBox}
+                    ref={previewSvgRef}
+                    viewBox={effectivePreviewViewBox}
                   >
                     <defs>
                       <filter id={previewGammaFilterId}>
@@ -1031,9 +1067,9 @@ function DashboardMainPage() {
             {isProcessing && (
               <p className="run-processing">Processing pipeline...</p>
             )}
-            {!isProcessing && gaiaWarningsCombined.length > 0 && (
+            {!isProcessing && pipelineGaiaWarnings.length > 0 && (
               <div>
-                {gaiaWarningsCombined.map((warning) => (
+                {pipelineGaiaWarnings.map((warning) => (
                   <p key={warning}>Warning: {warning}</p>
                 ))}
               </div>
@@ -1128,8 +1164,6 @@ function DashboardMainPage() {
 
             </div>
 
-            {gaiaViewportLoading && <p>Refreshing Gaia stars for current FOV...</p>}
-            {gaiaViewportError && <p>{gaiaViewportError}</p>}
             {gaiaVisibleStars.length >= GAIA_RENDER_STAR_LIMIT && (
               <p>Rendering capped at {GAIA_RENDER_STAR_LIMIT} brightest Gaia stars for performance.</p>
             )}
