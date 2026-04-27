@@ -295,6 +295,50 @@ class PipelineEngine:
 
         return None
 
+    @staticmethod
+    def _collect_wcs_warnings(
+        header: Any,
+        wcs: Any,
+        shape: list[int],
+    ) -> list[str]:
+        warnings: list[str] = []
+
+        if not getattr(wcs, "has_celestial", False) or len(shape) < 2:
+            return warnings
+
+        frame_width = float(shape[-1])
+        frame_height = float(shape[-2])
+
+        crpix = getattr(wcs.wcs, "crpix", None)
+        if crpix is not None and len(crpix) >= 2:
+            crpix1 = float(crpix[0])
+            crpix2 = float(crpix[1])
+            if (
+                math.isfinite(crpix1)
+                and math.isfinite(crpix2)
+                and (
+                    crpix1 < -0.5
+                    or crpix1 > (frame_width - 0.5)
+                    or crpix2 < -0.5
+                    or crpix2 > (frame_height - 0.5)
+                )
+            ):
+                warnings.append(
+                    "WCS metadata in the image appears inconsistent; Gaia star overlays may be misaligned."
+                )
+
+        if header.get("DATE-OBS") and header.get("MJD-OBS"):
+            try:
+                date_obs_value = str(header.get("DATE-OBS", "")).strip()
+                if date_obs_value and len(date_obs_value) < 8:
+                    warnings.append(
+                        "Observation date metadata looks suspicious; verify the FITS header."
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
+        return warnings
+
     def _extract_fits_summary(
         self,
         fits_path: Path,
@@ -338,6 +382,7 @@ class PipelineEngine:
 
         wcs = WCS(header)
         has_wcs = wcs.has_celestial
+        warnings = self._collect_wcs_warnings(header, wcs, shape)
 
         center_ra = None
         center_dec = None
@@ -365,6 +410,7 @@ class PipelineEngine:
             "center_dec_deg": center_dec,
             "fov_width_deg": fov_width_deg,
             "fov_height_deg": fov_height_deg,
+            "warnings": warnings,
             "telescope_name": telescope_name,
             "instrument_name": instrument_name,
             "sensor_display_name": sensor_display_name,

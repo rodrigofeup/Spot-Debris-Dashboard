@@ -214,6 +214,7 @@ function DashboardMainPage() {
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [selectedGaiaStarId, setSelectedGaiaStarId] = useState('');
   const [gaiaMagnitudeLimit, setGaiaMagnitudeLimit] = useState(15.5);
+  const [showGaiaOverlays, setShowGaiaOverlays] = useState(true);
   const [gaiaCacheRevision, setGaiaCacheRevision] = useState(0);
   const [reportExportState, setReportExportState] = useState('idle');
   const [manualViewBox, setManualViewBox] = useState(null);
@@ -383,6 +384,7 @@ function DashboardMainPage() {
     setPreviewStretchMode('linear_zscale');
     setPreviewColormap('gray');
     setPreviewGamma(1);
+    setShowGaiaOverlays(true);
   }, [runId]);
 
   useEffect(() => {
@@ -577,21 +579,24 @@ function DashboardMainPage() {
     : 'FOV unavailable';
   const gaiaViewportFovLabel = liveViewportFovLabel;
   const fovLabel = liveViewportFovLabel;
+  const fitsWarnings = Array.isArray(result?.fits?.warnings)
+    ? result.fits.warnings
+    : [];
   const pipelineGaiaWarnings = Array.isArray(result?.gaia_dr3?.warnings)
     ? result.gaia_dr3.warnings
     : [];
 
   useEffect(() => {
-    if (!hasPreview) {
+    setManualViewBox(null);
+  }, [basePreviewViewBox]);
+
+  useEffect(() => {
+    const svg = previewSvgRef.current;
+    if (!svg) {
       return undefined;
     }
 
     const updateViewportAspect = () => {
-      const svg = previewSvgRef.current;
-      if (!svg) {
-        return;
-      }
-
       const rect = svg.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setPreviewViewportAspect(rect.width / rect.height);
@@ -604,18 +609,12 @@ function DashboardMainPage() {
       updateViewportAspect();
     });
 
-    if (previewSvgRef.current) {
-      resizeObserver.observe(previewSvgRef.current);
-    }
+    resizeObserver.observe(svg);
 
     return () => {
       resizeObserver.disconnect();
     };
-  }, [hasPreview, runId]);
-
-  useEffect(() => {
-    setManualViewBox(null);
-  }, [basePreviewViewBox]);
+  }, [hasPreview, activePreviewViewBox]);
 
   const handlePreviewMouseMove = (event) => {
     if (!hasPreview || !runId || !frameWidth || !frameHeight) {
@@ -959,8 +958,7 @@ function DashboardMainPage() {
                       x="0"
                       y="0"
                     />
-
-                    {!isPanningPreview && gaiaVisibleStars.map((star) => (
+                    {!isPanningPreview && showGaiaOverlays && gaiaVisibleStars.map((star) => (
                       <circle
                         key={star.star_id}
                         className={`overlay-star ${selectedGaiaStarId === star.star_id ? 'overlay-star-selected' : ''}`}
@@ -1060,7 +1058,22 @@ function DashboardMainPage() {
                     value={previewGamma}
                   />
                 </label>
+                <button
+                  aria-pressed={showGaiaOverlays}
+                  className="candidate-action-button"
+                  onClick={() => setShowGaiaOverlays((previous) => !previous)}
+                  type="button"
+                >
+                  {showGaiaOverlays ? 'Hide Gaia stars' : 'Show Gaia stars'}
+                </button>
                 <span className="tilt-hint">Zoom: mouse wheel | Pan: middle-button drag</span>
+              </div>
+            )}
+            {fitsWarnings.length > 0 && (
+              <div className="run-warning-panel">
+                {fitsWarnings.map((warning) => (
+                  <p className="run-warning-text" key={warning}>Warning: {warning}</p>
+                ))}
               </div>
             )}
             <p className="run-status-text">Run status: {runStatus}</p>
