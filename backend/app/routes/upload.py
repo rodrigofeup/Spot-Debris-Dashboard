@@ -494,6 +494,11 @@ def export_pipeline_report(
 
     csv_headers = [
         "run_id",
+        "filename",
+        "status",
+        "created_at",
+        "finished_at",
+
         "candidate_id",
         "classification",
         "slope",
@@ -504,7 +509,42 @@ def export_pipeline_report(
         "y_max_px",
         "width_px",
         "height_px",
+
+        # FITS / scientific metadata (from result.fits)
+        "fits_parsed",
+        "fits_shape",
+        "fits_has_wcs",
+        "fits_center_ra_deg",
+        "fits_center_dec_deg",
+        "fits_fov_width_deg",
+        "fits_fov_height_deg",
+        "fits_warnings",
+        "sensor_display_name",
+        "telescope_name",
+        "instrument_name",
+
+        # Gaia summary
+        "gaia_stars_count",
+        "gaia_radius_deg",
+        "gaia_magnitude_limit_g",
     ]
+
+    fits_result = (result or {}).get("fits") or {}
+    fits_parsed = bool(fits_result.get("parsed"))
+    fits_shape = json.dumps(fits_result.get("shape") or [])
+    fits_has_wcs = fits_result.get("has_wcs")
+    fits_center_ra_deg = fits_result.get("center_ra_deg")
+    fits_center_dec_deg = fits_result.get("center_dec_deg")
+    fits_fov_width_deg = fits_result.get("fov_width_deg")
+    fits_fov_height_deg = fits_result.get("fov_height_deg")
+    fits_warnings = "; ".join(fits_result.get("warnings") or [])
+    sensor_display_name = fits_result.get("sensor_display_name")
+    telescope_name = fits_result.get("telescope_name")
+    instrument_name = fits_result.get("instrument_name")
+
+    gaia_stars_count = gaia_result.get("stars_count")
+    gaia_radius_deg = gaia_result.get("radius_deg")
+    gaia_magnitude_limit_g = gaia_result.get("magnitude_limit_g")
 
     csv_buffer = io.StringIO()
     csv_writer = csv.DictWriter(csv_buffer, fieldnames=csv_headers)
@@ -514,6 +554,11 @@ def export_pipeline_report(
         csv_writer.writerow(
             {
                 "run_id": run_id,
+                "filename": run.get("filename"),
+                "status": run.get("status"),
+                "created_at": run.get("created_at"),
+                "finished_at": run.get("finished_at"),
+
                 "candidate_id": candidate.get("candidate_id"),
                 "classification": candidate.get("classification", "pending"),
                 "slope": candidate.get("slope"),
@@ -524,6 +569,22 @@ def export_pipeline_report(
                 "y_max_px": bbox.get("y_max"),
                 "width_px": bbox.get("width"),
                 "height_px": bbox.get("height"),
+
+                "fits_parsed": fits_parsed,
+                "fits_shape": fits_shape,
+                "fits_has_wcs": fits_has_wcs,
+                "fits_center_ra_deg": fits_center_ra_deg,
+                "fits_center_dec_deg": fits_center_dec_deg,
+                "fits_fov_width_deg": fits_fov_width_deg,
+                "fits_fov_height_deg": fits_fov_height_deg,
+                "fits_warnings": fits_warnings,
+                "sensor_display_name": sensor_display_name,
+                "telescope_name": telescope_name,
+                "instrument_name": instrument_name,
+
+                "gaia_stars_count": gaia_stars_count,
+                "gaia_radius_deg": gaia_radius_deg,
+                "gaia_magnitude_limit_g": gaia_magnitude_limit_g,
             },
         )
 
