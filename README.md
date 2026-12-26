@@ -2,6 +2,14 @@
 
 The SpotDebris! dashboard for the analysis of .fits telescope images and respective space debris validation by domain experts.
 
+## Demo Video
+
+
+
+https://github.com/user-attachments/assets/7e554099-1b72-48f2-b5cc-d7b7ca2f9762
+
+
+
 ## Architecture
 
 - `backend/`: FastAPI service with upload endpoint validation for `.fits` files
